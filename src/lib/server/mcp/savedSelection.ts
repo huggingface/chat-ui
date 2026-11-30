@@ -47,7 +47,11 @@ export function slackMcpSyncAvailable() {
 	);
 }
 
-/** Sync only for users who connected Slack and opted in, so nobody else's headers leave the browser. */
+/**
+ * Sync only for users who connected Slack and opted in, so nobody else's headers leave the browser.
+ * A selection the current key cannot read (the key was rotated) counts as not saved, so the next
+ * HuggingChat page load writes the browser's selection again instead of keeping the dead one.
+ */
 export async function mcpSyncStatus(userId: ObjectId) {
 	if (!slackMcpSyncAvailable()) return null;
 	const [saved, connection] = await Promise.all([
@@ -55,7 +59,9 @@ export async function mcpSyncStatus(userId: ObjectId) {
 		collections.slackConnections.findOne({ userId }, { projection: { _id: 1 } }),
 	]);
 	if (!saved || !connection) return null;
-	return { saved: Boolean(saved.encryptedSelection) };
+	return {
+		saved: Boolean(saved.encryptedSelection && readSelection(saved.encryptedSelection)),
+	};
 }
 
 export async function setMcpSyncEnabled(userId: ObjectId, enabled: boolean) {
@@ -87,14 +93,19 @@ export async function saveMcpSelection(userId: ObjectId, input: unknown) {
 export async function loadMcpSelection(userId: ObjectId): Promise<LoadedMcpSelection> {
 	const saved = await collections.mcpSelections.findOne({ _id: userId });
 	if (!saved?.encryptedSelection) return { status: "none" };
-	// A rotated or missing key decrypts to "". Callers then run with preset tools only,
-	// never with stale credentials or someone else's selection.
+	// Callers then run with preset tools only, never with stale credentials or someone else's selection.
+	const selection = readSelection(saved.encryptedSelection);
+	if (selection) return { status: "ok", selection };
+	logger.warn({ userId: userId.toString() }, "[mcp] saved MCP selection could not be read");
+	return { status: "unavailable" };
+}
+
+/** A rotated or missing key decrypts to "", which fails the parse like any other unreadable value. */
+function readSelection(encryptedSelection: string): McpSelection | undefined {
 	try {
-		const selection = mcpSelectionSchema.parse(JSON.parse(decryptSecret(saved.encryptedSelection)));
-		return { status: "ok", selection };
+		return mcpSelectionSchema.parse(JSON.parse(decryptSecret(encryptedSelection)));
 	} catch {
-		logger.warn({ userId: userId.toString() }, "[mcp] saved MCP selection could not be read");
-		return { status: "unavailable" };
+		return undefined;
 	}
 }
 

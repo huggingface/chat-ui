@@ -10,7 +10,9 @@ const UNAVAILABLE = new Set([429, 502, 503, 504]);
  * Sends a completion request, every caller goes through here so the provider limits hold on all of them.
  * max_tokens is capped to the limit of the provider the model suffix names, or the lowest one when the
  * router picks. A pinned provider is retried once on auto when it 402s, the router 402s billing disabled
- * providers even for users with credits, and when a default pin (nobody picked it) is throttled or down.
+ * providers even for users with credits, when the router says the provider no longer serves the model
+ * (the catalog is built at startup, so a provider dropped since then is still pinned until a restart),
+ * and when a default pin (nobody picked it) is throttled or down.
  * Other backends use colons in model ids, so the retries are HuggingChat only.
  */
 export async function fetchWithProviderFallback(
@@ -21,8 +23,12 @@ export async function fetchWithProviderFallback(
 ): Promise<Response> {
 	const sent = withProviderCap(init, model);
 	const res = await fetch(input, withoutContentLength(sent));
-	const fallback = res.status === 402 || (defaultPin && UNAVAILABLE.has(res.status));
-	if (!fallback || !config.isHuggingChat || typeof sent?.body !== "string") return res;
+	if (!config.isHuggingChat || typeof sent?.body !== "string") return res;
+	const fallback =
+		res.status === 402 ||
+		(defaultPin && UNAVAILABLE.has(res.status)) ||
+		(await providerDroppedModel(res));
+	if (!fallback) return res;
 	const retry = withoutProviderSuffix(sent.body, providerMaxTokensCap(model, undefined));
 	if (!retry) return res;
 	logger.warn(
@@ -36,6 +42,17 @@ export async function fetchWithProviderFallback(
 	);
 	await res.body?.cancel().catch(() => {});
 	return fetch(input, withoutContentLength({ ...sent, body: retry.body }));
+}
+
+/** the router's 400 for a `model:provider` pair it no longer routes, read from a clone so `res` stays readable */
+async function providerDroppedModel(res: Response): Promise<boolean> {
+	if (res.status !== 400) return false;
+	try {
+		const parsed = JSON.parse(await res.clone().text()) as { error?: { code?: unknown } };
+		return parsed?.error?.code === "model_not_supported";
+	} catch {
+		return false;
+	}
 }
 
 function withProviderCap(
