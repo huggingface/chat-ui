@@ -73,19 +73,26 @@ envVars:
   LLM_ROUTER_ENABLE_TOOLS: "true"
   LLM_ROUTER_TOOLS_MODEL: "deepseek-ai/DeepSeek-V4.1-Flash-1017"
   TRANSCRIPTION_MODEL: "openai/whisper-large-v3-turbo"
-  # ML Intern model set: provider pinned per model from scripts/probe-model.ts runs
-  # (2026-09-02). GLM-5.3-Flash on together recalled 5/5 at 924k tokens; Kimi-K3 on
-  # baseten 6/6 at 1,046k (fireworks-ai is the alternate: 6/6, slower prefill);
-  # GLM-5.3 degrades above ~800k on every provider — novita was the best of them.
-  # DeepSeek-V4-Pro-0813 on together 5/5 at 911k (fireworks-ai equal; novita and
-  # baseten 0/4 at 761k); DeepSeek-V4-Flash-0731 on novita 5/5 at 911k (together
-  # and baseten 0/4 at 761k, deepinfra 0/5 at 910k).
-  # together and fireworks-ai are billing disabled on the router, so DeepSeek-V4-Pro-0813
-  # stays out until another provider passes the probe
-  # Kimi-K3.1-Pro on deepinfra (2026-11-17): 4/4 at 767k, 4/5 at 922k. No other
-  # provider was probed above 300k.
+  # ML Intern model set: provider pinned per model from scripts/probe-model.ts runs.
+  # Standard suite: tool@100k, recall@300k, recall@75%, recall@90% of the window.
+  # 2026-11-30 re-pin (novita left the router; deepinfra no longer serves Kimi-K3.1-Pro).
+  # together and fireworks-ai bill normally again.
+  # - GLM-5.3-Flash on deepinfra: 1/1 @299k, 3/4 @795k, 5/5 @956k. together (the
+  #   2026-09-02 winner) and fireworks-ai now miss at 300k and 956k.
+  # - Kimi-K3 on baseten 6/6 at 1,046k (2026-09-02; fireworks-ai the alternate).
+  # - Kimi-K3.1-Pro on together: 1/1 @289k, 4/4 @766k, 5/5 @920k; fireworks-ai and
+  #   nebius score the same at 766k/920k.
+  # - GLM-5.3 degrades above ~800k on every provider; fireworks-ai is the best of
+  #   them: 1/1 @299k, 3/4 @795k, 2/5 @956k (together 2/4 and 2/5, deepinfra 2/4
+  #   and 2/5, baseten rate-limited).
+  # - DeepSeek-V4-Flash-0731 on digitalocean: 1/1 @300k, 4/4 @796k, 3/5 @956k. Not
+  #   pinned: parasail (0/1 @300k) and nebius (0/1 @300k, 0/4 @796k).
+  # - DeepSeek-V4.1-Flash-1017 on together: 1/1 @300k, 4/4 @795k, 5/5 @955k
+  #   (deepinfra 4/4 and 4/5; fireworks-ai 1/4 @795k).
+  # - DeepSeek-V4-Pro-0813 is still out: together passed 5/5 at 911k on 2026-09-02
+  #   but has not been re-probed since billing came back.
   ML_ASSISTANT_MODELS: >
-    [{"id": "zai-org/GLM-5.3-Flash", "provider": "novita"}, {"id": "moonshotai/Kimi-K3", "provider": "baseten"}, {"id": "moonshotai/Kimi-K3.1-Pro", "provider": "deepinfra"}, {"id": "zai-org/GLM-5.3", "provider": "novita"}, {"id": "deepseek-ai/DeepSeek-V4-Flash-0731", "provider": "novita"}, {"id": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "provider": "novita"}]
+    [{"id": "zai-org/GLM-5.3-Flash", "provider": "deepinfra"}, {"id": "moonshotai/Kimi-K3", "provider": "baseten"}, {"id": "moonshotai/Kimi-K3.1-Pro", "provider": "together"}, {"id": "zai-org/GLM-5.3", "provider": "fireworks-ai"}, {"id": "deepseek-ai/DeepSeek-V4-Flash-0731", "provider": "digitalocean"}, {"id": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "provider": "together"}]
   MCP_SERVERS: >
     [{"name": "Web Search (Exa)", "url": "https://mcp.exa.ai/mcp?tools=web_search_exa,get_code_context_exa,crawling_exa"}, {"name": "Hugging Face", "url": "https://hf.co/mcp?login"}]
   MCP_TOOL_TIMEOUT_MS: "120000"
