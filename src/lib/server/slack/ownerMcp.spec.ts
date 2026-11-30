@@ -228,4 +228,17 @@ describe("Slack owner's saved MCP selection", () => {
 		expect(await loadMcpSelection(user._id)).toEqual({ status: "ok", selection });
 		expect(await mcpSyncStatus(user._id)).toEqual({ saved: true });
 	});
+	it("reports a selection the rotated key cannot read as unsaved, so the browser resyncs it", async () => {
+		const { user } = await createTestUser();
+		await connectSlack(user._id);
+		await setMcpSyncEnabled(user._id, true);
+		await collections.mcpSelections.updateOne(
+			{ _id: user._id },
+			{ $set: { encryptedSelection: "enc.v1:written-with-the-old-key" } }
+		);
+		expect(await loadMcpSelection(user._id)).toEqual({ status: "unavailable" });
+		expect(await mcpSyncStatus(user._id)).toEqual({ saved: false });
+		expect(await saveMcpSelection(user._id, selection)).toBe(true);
+		expect(await mcpSyncStatus(user._id)).toEqual({ saved: true });
+	});
 });

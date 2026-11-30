@@ -60,6 +60,79 @@ describe("fetchWithProviderFallback", () => {
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 	});
 
+	describe("provider dropped the model", () => {
+		// the router's exact body for a model:provider pair it no longer routes
+		const notSupported = (model: string, provider: string) =>
+			JSON.stringify({
+				error: {
+					message: `The requested model '${model}' is not supported by provider '${provider}'.`,
+					type: "invalid_request_error",
+					param: "model",
+					code: "model_not_supported",
+				},
+			});
+		function respondBodies(...responses: Array<[number, string]>) {
+			const fetchMock = vi.fn(async () => {
+				const [status, text] = responses.shift() ?? [200, "{}"];
+				return new Response(text, { status });
+			});
+			vi.stubGlobal("fetch", fetchMock);
+			return fetchMock;
+		}
+
+		it("retries on the bare model id when the pinned provider no longer serves it", async () => {
+			const fetchMock = respondBodies(
+				[400, notSupported("moonshotai/Kimi-K3.1-Pro", "deepinfra")],
+				[200, "{}"]
+			);
+			const res = await fetchWithProviderFallback(URL_, {
+				method: "POST",
+				body: body("moonshotai/Kimi-K3.1-Pro:deepinfra"),
+			});
+			expect(res.status).toBe(200);
+			expect(sentModels(fetchMock)).toEqual([
+				"moonshotai/Kimi-K3.1-Pro:deepinfra",
+				"moonshotai/Kimi-K3.1-Pro",
+			]);
+		});
+
+		it("leaves other 400s alone, with the body still readable", async () => {
+			const fetchMock = respondBodies([400, '{"error":{"code":"context_length_exceeded"}}']);
+			const res = await fetchWithProviderFallback(URL_, {
+				method: "POST",
+				body: body("moonshotai/Kimi-K3.1-Pro:deepinfra"),
+			});
+			expect(res.status).toBe(400);
+			expect(await res.text()).toContain("context_length_exceeded");
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+		});
+
+		it("does not retry an unpinned request", async () => {
+			const fetchMock = respondBodies([400, notSupported("moonshotai/Kimi-K3.1-Pro", "auto")]);
+			const res = await fetchWithProviderFallback(URL_, {
+				method: "POST",
+				body: body("moonshotai/Kimi-K3.1-Pro"),
+			});
+			expect(res.status).toBe(400);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+		});
+
+		it("does not retry off HuggingChat", async () => {
+			mocked.isHuggingChat = false;
+			try {
+				const fetchMock = respondBodies([400, notSupported("org/model", "deepinfra")]);
+				const res = await fetchWithProviderFallback(URL_, {
+					method: "POST",
+					body: body("org/model:deepinfra"),
+				});
+				expect(res.status).toBe(400);
+				expect(fetchMock).toHaveBeenCalledTimes(1);
+			} finally {
+				mocked.isHuggingChat = true;
+			}
+		});
+	});
+
 	describe("provider limits", () => {
 		const model = { providerMaxTokens: { scaleway: 32768 } };
 		const sentMaxTokens = (fetchMock: ReturnType<typeof respond>) =>
