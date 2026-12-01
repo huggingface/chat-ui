@@ -253,7 +253,7 @@ export class Database {
 	 * Init database once connected: Index creation
 	 * @private
 	 */
-	private initDatabase() {
+	private async initDatabase() {
 		const {
 			slackThreads,
 			slackLinks,
@@ -450,7 +450,7 @@ export class Database {
 		mlAgentRuns
 			.createIndex({ conversationId: 1, startedAt: 1 })
 			.catch((e) => logger.error(e, "Error creating index for mlAgentRuns by conversationId"));
-		mlSources
+		const mlSourcesIndex = mlSources
 			.createIndex({ conversationId: 1, url: 1 }, { unique: true })
 			.catch((e) => logger.error(e, "Error creating unique index for mlSources by url"));
 		// no ttl, a review is deleted with its conversation like the files it writes
@@ -675,6 +675,9 @@ export class Database {
 		mcpOAuthConnections
 			.createIndex({ "flow.expectedState": 1 }, { unique: true, sparse: true })
 			.catch((e) => logger.error(e, "Error creating state index for MCP OAuth connections"));
+
+		// Source upserts rely on this index to prevent concurrent inserts for one URL.
+		await mlSourcesIndex;
 	}
 }
 
