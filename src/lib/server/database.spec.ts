@@ -1,7 +1,7 @@
-import { Collection } from "mongodb";
+import { Collection, ObjectId } from "mongodb";
 import { expect, it, vi } from "vitest";
 
-it("waits for the ML source uniqueness index before exposing the database", async () => {
+it("exposes the database but delays ML source writes until their unique index exists", async () => {
 	const started = Promise.withResolvers<void>();
 	const gate = Promise.withResolvers<void>();
 	const createIndex = Collection.prototype.createIndex;
@@ -18,24 +18,37 @@ it("waits for the ML source uniqueness index before exposing the database", asyn
 		}
 		return createIndex.call(this, keys, options);
 	});
+	const bulkWrite = vi.spyOn(Collection.prototype, "bulkWrite");
 
 	const { getCollectionsEarly } = await import("./database");
+	const { recordSources } = await import("./mlRegistry/sources");
 	const collections = getCollectionsEarly();
+	const conversationId = new ObjectId();
+	let write: Promise<void> | undefined;
 	try {
 		await started.promise;
-		const result = await Promise.race([
-			collections.then(() => "ready"),
-			new Promise((resolve) => setImmediate(() => resolve("waiting"))),
+		await collections;
+		write = recordSources(conversationId, "reader-1", [
+			{
+				url: "https://example.invalid/source",
+				group: "example.invalid",
+				kind: "web",
+				opened: true,
+			},
 		]);
-		expect(result).toBe("waiting");
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(bulkWrite).not.toHaveBeenCalled();
 	} finally {
 		gate.resolve();
 		spy.mockRestore();
+		bulkWrite.mockRestore();
 		await sourceIndexCreation;
-		await collections;
+		await write;
 	}
 
-	const indexes = await (await collections).mlSources.listIndexes().toArray();
+	const { mlSources } = await collections;
+	const indexes = await mlSources.listIndexes().toArray();
+	expect(await mlSources.countDocuments({ conversationId })).toBe(1);
 	expect(indexes).toEqual(
 		expect.arrayContaining([
 			expect.objectContaining({ unique: true, key: { conversationId: 1, url: 1 } }),
