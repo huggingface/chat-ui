@@ -63,10 +63,10 @@ async function main() {
 		const seeded = await seedSession(mongoUrl);
 		log(`running as ${seeded.username} on ${model}`);
 		app = await startApp(mongoUrl, [scenario], join(outDir, "server.log"));
-		// the prompt is sent as written, there is no {repo} or {space} to fill
+		// identity names keep a literal {repo} or {space} in the prompt
 		const record = await runScenario(new AppClient(seeded.cookie), scenario, 0, {
-			repo: "",
-			space: "",
+			repo: "{repo}",
+			space: "{space}",
 		});
 		await exportConversations(mongoUrl, [record.conversationId], join(outDir, "exports"));
 		writeFileSync(join(outDir, "result.json"), redact(JSON.stringify(record, null, 2)));
