@@ -459,10 +459,11 @@ const TERMINAL_STAGES = new Set(["COMPLETED", "CANCELED", "ERROR", "DELETED"]);
  * start of the next generation), so when a turn ends its finished jobs are
  * usually still held as reservations: settle them here the way settle.ts does,
  * billed per started minute at the price frozen on the reservation. A job the
- * agent left running is cancelled, and billed up to now.
+ * agent left running is billed up to now, and cancelled unless `keepJobs`.
  */
 async function settleCost(
-	budget: MlBudget | undefined
+	budget: MlBudget | undefined,
+	keepJobs: boolean
 ): Promise<{ costUsd: number; leftRunning: string[] }> {
 	if (!budget) return { costUsd: 0, leftRunning: [] };
 	let micro = budget.spentMicroUsd;
@@ -483,7 +484,7 @@ async function settleCost(
 		const stage = (job.status as { stage?: string } | undefined)?.stage;
 		if (!stage || !TERMINAL_STAGES.has(stage)) {
 			leftRunning.push(r.jobId);
-			await fetch(`${url}/cancel`, { method: "POST", headers }).catch(() => {});
+			if (!keepJobs) await fetch(`${url}/cancel`, { method: "POST", headers }).catch(() => {});
 		}
 		const started = job.startedAt ?? job.started_at;
 		const finished = job.finishedAt ?? job.finished_at;
@@ -810,7 +811,8 @@ export async function runScenario(
 	client: AppClient,
 	scenario: Scenario,
 	repeat: number,
-	names: RunNames
+	names: RunNames,
+	{ keepJobs = false }: { keepJobs?: boolean } = {}
 ) {
 	const prompt = fill(scenario.prompt, names);
 	const label = `${scenario.name}#${repeat}`;
@@ -886,7 +888,7 @@ export async function runScenario(
 	const artifactMinutes = await watcher.stop();
 
 	const snapshot = await client.getConversation(conv.id);
-	const { costUsd, leftRunning } = await settleCost(snapshot.mlBudget);
+	const { costUsd, leftRunning } = await settleCost(snapshot.mlBudget, keepJobs);
 	const finalAnswer =
 		[...updates]
 			.reverse()
@@ -930,7 +932,9 @@ export async function runScenario(
 		turnStatus,
 	};
 	if (leftRunning.length)
-		log(`  ${label} cancelled jobs it left running: ${leftRunning.join(", ")}`);
+		log(
+			`  ${label} ${keepJobs ? "left jobs running" : "cancelled jobs it left running"}: ${leftRunning.join(", ")}`
+		);
 
 	return {
 		name: scenario.name,

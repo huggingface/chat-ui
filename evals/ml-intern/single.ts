@@ -7,6 +7,7 @@
  *   ML_EVAL_MODEL          required, <router model id>:<provider>
  *   ML_EVAL_BUDGET_USD     default 1
  *   ML_EVAL_TIMEOUT_MIN    default 30
+ *   ML_EVAL_KEEP_JOBS      1 leaves jobs the turn left running for the grader, default cancels them
  *
  * exits 0 once result.json is written, however the turn ended
  */
@@ -64,10 +65,13 @@ async function main() {
 		log(`running as ${seeded.username} on ${model}`);
 		app = await startApp(mongoUrl, [scenario], join(outDir, "server.log"));
 		// identity names keep a literal {repo} or {space} in the prompt
-		const record = await runScenario(new AppClient(seeded.cookie), scenario, 0, {
-			repo: "{repo}",
-			space: "{space}",
-		});
+		const record = await runScenario(
+			new AppClient(seeded.cookie),
+			scenario,
+			0,
+			{ repo: "{repo}", space: "{space}" },
+			{ keepJobs: process.env.ML_EVAL_KEEP_JOBS === "1" }
+		);
 		await exportConversations(mongoUrl, [record.conversationId], join(outDir, "exports"));
 		writeFileSync(join(outDir, "result.json"), redact(JSON.stringify(record, null, 2)));
 		log(`turn ${record.outcome.turnStatus}, wrote ${join(outDir, "result.json")}`);

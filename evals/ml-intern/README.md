@@ -99,7 +99,9 @@ HF_TOKEN=hf_... ML_EVAL_PROMPT_FILE=prompt.txt ML_EVAL_MODEL=<model id>:<provide
 
 `ML_EVAL_BRIEF_FILE` is the simulated user's brief, `ML_EVAL_BUDGET_USD` and `ML_EVAL_TIMEOUT_MIN`
 default to 1 and 30. The prompt is sent as written: the agent works where the prompt tells it to,
-so a token limited to one org works if the prompt names that org.
+so a token limited to one org works if the prompt names that org. Jobs the turn leaves running are
+cancelled, as in the suite; `ML_EVAL_KEEP_JOBS=1` leaves them for the grader and lists them under
+`leftRunning`.
 
 The token pays for the jobs, so it needs job, sandbox and repo write permissions on an account
 with credits. Runs push repos and Spaces named `ml-eval-<task>-<run>-r<n>` into its namespace and
