@@ -61,10 +61,7 @@ import {
 } from "$lib/server/textGeneration/utils/toolImages";
 import { logger } from "$lib/server/logger";
 import { AbortedGenerations } from "$lib/server/abortedGenerations";
-import {
-	captureInsufficientScopeResponse,
-	resolveOAuthAccessToken,
-} from "$lib/server/mcp/oauth/connections";
+import { withOAuthAuthorization } from "$lib/server/mcp/oauth/serverAuth";
 import type { McpServerConfig } from "$lib/server/mcp/httpClient";
 import type { PlanStep } from "$lib/types/Plan";
 import type { Conversation } from "$lib/types/Conversation";
@@ -363,26 +360,8 @@ export async function* runMcpFlow({
 			// Resolved together: each can mean a token-endpoint round trip, which sits before the first token.
 			const resolvedCustom = await Promise.all(
 				custom.map(async (s): Promise<McpServerConfig | null> => {
-					if (!s.oauthConnectionId) return s;
 					try {
-						const connectionId = s.oauthConnectionId;
-						if (!locals) throw new Error("MCP OAuth requires request ownership context");
-						if (hasAuthHeader(s.headers)) {
-							throw new Error("Use either an OAuth connection or a manual Authorization header");
-						}
-						const resolved = await resolveOAuthAccessToken(locals, connectionId, s.url);
-						return {
-							name: s.name,
-							url: s.url,
-							headers: {
-								...(s.headers ?? {}),
-								Authorization: `Bearer ${resolved.accessToken}`,
-							},
-							oauthConnectionId: connectionId,
-							oauthChallengeHandler: async (response) => {
-								await captureInsufficientScopeResponse(locals, connectionId, s.url, response);
-							},
-						};
+						return await withOAuthAuthorization(locals, s);
 					} catch (error) {
 						logger.warn(
 							{ server: s.name, err: error instanceof Error ? error.message : String(error) },
