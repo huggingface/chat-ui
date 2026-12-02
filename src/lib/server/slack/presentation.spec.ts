@@ -419,12 +419,19 @@ describe("runFailureText", () => {
 describe("typed budget replies in Slack", () => {
 	it("parses short dollar replies and rejects non-budget prompts or invalid amounts", () => {
 		expect(parseTypedBudgetReply("$10")).toEqual({ kind: "amount", usd: 10 });
+		expect(parseTypedBudgetReply("USD 10")).toEqual({ kind: "amount", usd: 10 });
+		expect(parseTypedBudgetReply("set budget to usd 12.50 please")).toEqual({
+			kind: "amount",
+			usd: 12.5,
+		});
 		expect(parseTypedBudgetReply("<@UBOT> $10.50 please")).toEqual({ kind: "amount", usd: 10.5 });
 		expect(parseTypedBudgetReply("set budget to 25$")).toEqual({ kind: "amount", usd: 25 });
 		expect(parseTypedBudgetReply("$0")).toEqual({ kind: "invalid" });
 		expect(parseTypedBudgetReply("-$5")).toEqual({ kind: "invalid" });
+		expect(parseTypedBudgetReply("USD -5")).toEqual({ kind: "invalid" });
 		expect(parseTypedBudgetReply("$50000")).toEqual({ kind: "invalid" });
 		expect(parseTypedBudgetReply("Move on and summarize the $10 script")).toBeUndefined();
+		expect(parseTypedBudgetReply("used 10 examples")).toBeUndefined();
 		expect(parseTypedBudgetReply("New request")).toBeUndefined();
 	});
 
@@ -452,6 +459,9 @@ describe("typed budget replies in Slack", () => {
 		});
 		const rejected = readAnswers(question, otherAnswer("$10"));
 		expect(rejected.errors.q0_other).toContain("do not set the budget");
+
+		const rejectedLeadingUsd = readAnswers(question, otherAnswer("USD 10"));
+		expect(rejectedLeadingUsd.errors.q0_other).toContain("do not set the budget");
 
 		const plainOther = readAnswers(question, otherAnswer("Use local CPU instead"));
 		expect(plainOther.errors).toEqual({});

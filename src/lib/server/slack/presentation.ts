@@ -87,7 +87,7 @@ export function parseTypedBudgetReply(
 	const cleaned = text.replace(/<@[^>]+>/g, " ").trim();
 	if (!cleaned || cleaned.length > 80) return;
 	const currencyPattern =
-		/(-?)\s*\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)|(-?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:\$|usd\b|dollars?\b)/gi;
+		/(-?)\s*(?:\$|\busd\s*)(-?\d+(?:,\d{3})*(?:\.\d+)?)|(-?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:\$|\busd\b|dollars?\b)/gi;
 	const matches = [...cleaned.matchAll(currencyPattern)];
 	if (matches.length !== 1) return;
 	const match = matches[0];
@@ -474,7 +474,8 @@ export function readAnswers(
 					if (!other) errors[`${key}_other`] = "Write your answer here.";
 					else if (
 						field.options.some((o) => o.setBudgetUsd !== undefined) &&
-						(/\$\s*\d|\d\s*\$/.test(other) || parseTypedBudgetReply(other) !== undefined)
+						(/\$\s*\d|\d\s*\$|\busd\s*-?\d|-?\d\s*usd\b/i.test(other) ||
+							parseTypedBudgetReply(other) !== undefined)
 					) {
 						errors[`${key}_other`] =
 							"Typed amounts do not set the budget. Choose one of the budget options above.";
