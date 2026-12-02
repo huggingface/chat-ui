@@ -86,6 +86,21 @@ the conversations in the export format under `exports/` and their production mea
 `metrics/`, to `eval-output/ml-intern/<timestamp>` or `ML_EVAL_OUT`. The other settings are listed
 at the top of `run.ts`.
 
+### One request, graded elsewhere
+
+`single.ts` starts the same app, sends one message and writes `result.json` (the turn's updates,
+answers, tool calls and final answer), `server.log` and the conversation export. It runs none of the
+checks here: it is for a runner that grades the outcome itself, such as a Harbor task.
+
+```bash
+HF_TOKEN=hf_... ML_EVAL_PROMPT_FILE=prompt.txt ML_EVAL_MODEL=<model id>:<provider> \
+  ML_EVAL_OUT=<dir> npm run eval:ml-intern:single
+```
+
+`ML_EVAL_BRIEF_FILE` is the simulated user's brief, `ML_EVAL_BUDGET_USD` and `ML_EVAL_TIMEOUT_MIN`
+default to 1 and 30. The prompt is sent as written: the agent works where the prompt tells it to,
+so a token limited to one org works if the prompt names that org.
+
 The token pays for the jobs, so it needs job, sandbox and repo write permissions on an account
 with credits. Runs push repos and Spaces named `ml-eval-<task>-<run>-r<n>` into its namespace and
 leave them there. The token's value is replaced with `[HF_TOKEN]` in everything written.

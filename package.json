@@ -28,6 +28,7 @@
 		"eval:compare": "vite-node --options.transformMode.ssr='/.*/' evals/decisions/compare.ts --",
 		"eval:ml-intern": "node --experimental-strip-types --no-warnings evals/ml-intern/run.ts",
 		"eval:ml-intern:compare": "node --experimental-strip-types --no-warnings evals/ml-intern/compare.ts",
+		"eval:ml-intern:single": "node --experimental-strip-types --no-warnings evals/ml-intern/single.ts",
 		"prepare": "husky"
 	},
 	"devDependencies": {

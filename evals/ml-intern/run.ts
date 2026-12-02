@@ -121,12 +121,13 @@ interface ConversationSnapshot {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const text = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
 /** the eval token reaches tool output through the hub mcp server and sandboxes */
-const redact = (value: string) => (HF_TOKEN ? value.replaceAll(HF_TOKEN, "[HF_TOKEN]") : value);
+export const redact = (value: string) =>
+	HF_TOKEN ? value.replaceAll(HF_TOKEN, "[HF_TOKEN]") : value;
 // CI logs are public
-const log = (...args: unknown[]) =>
+export const log = (...args: unknown[]) =>
 	console.error("[ml-eval]", ...args.map((a) => redact(a instanceof Error ? String(a) : text(a))));
 
-function requireEnv() {
+export function requireEnv() {
 	if (!HF_TOKEN) {
 		console.error("HF_TOKEN is required: it launches the jobs and seeds the session.");
 		process.exit(2);
@@ -148,14 +149,14 @@ async function whoami(): Promise<{
 
 // ── Stack: Mongo, seeded session, app ─────────────────────────────────────────
 
-async function startMongo() {
+export async function startMongo() {
 	const { MongoMemoryServer } = await import("mongodb-memory-server");
 	// Matches the version pinned in src/lib/server/database.ts so CI reuses the cached binary.
 	return MongoMemoryServer.create({ instance: { dbName: DB_NAME }, binary: { version: "7.0.18" } });
 }
 
 /** A user and session the app resolves from the cookie, carrying HF_TOKEN as its OAuth token. */
-async function seedSession(mongoUrl: string): Promise<{ cookie: string; username: string }> {
+export async function seedSession(mongoUrl: string): Promise<{ cookie: string; username: string }> {
 	const me = await whoami();
 	const client = await MongoClient.connect(mongoUrl, { directConnection: true });
 	try {
@@ -251,7 +252,7 @@ async function buildApp(scenarios: Scenario[]) {
 	await run("npm", ["run", "build"], appEnv("", scenarios));
 }
 
-async function startApp(
+export async function startApp(
 	mongoUrl: string,
 	scenarios: Scenario[],
 	logPath: string
@@ -280,7 +281,7 @@ async function startApp(
 
 // ── App client ────────────────────────────────────────────────────────────────
 
-class AppClient {
+export class AppClient {
 	cookie: string;
 
 	constructor(cookie: string) {
@@ -768,7 +769,7 @@ async function runHiddenCheck(args: string[], names: RunNames): Promise<HiddenRe
 }
 
 /** the run conversations as the daily export writes them, relaxed ejson gzipped one per line */
-async function exportConversations(mongoUrl: string, ids: string[], dir: string) {
+export async function exportConversations(mongoUrl: string, ids: string[], dir: string) {
 	const client = await MongoClient.connect(mongoUrl, { directConnection: true });
 	try {
 		const docs = await client
@@ -805,7 +806,12 @@ async function measureConversations(
 
 // ── One scenario ──────────────────────────────────────────────────────────────
 
-async function runScenario(client: AppClient, scenario: Scenario, repeat: number, names: RunNames) {
+export async function runScenario(
+	client: AppClient,
+	scenario: Scenario,
+	repeat: number,
+	names: RunNames
+) {
 	const prompt = fill(scenario.prompt, names);
 	const label = `${scenario.name}#${repeat}`;
 	log(`▶ ${label}: ${prompt}`);
@@ -1164,7 +1170,10 @@ async function main() {
 	process.exit(0);
 }
 
-main().catch((err) => {
-	console.error(err);
-	process.exit(1);
-});
+// single.ts imports from this file
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	main().catch((err) => {
+		console.error(err);
+		process.exit(1);
+	});
+}
