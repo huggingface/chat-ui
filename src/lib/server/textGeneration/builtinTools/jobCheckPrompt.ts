@@ -80,7 +80,10 @@ export const JOB_CHECK_DELEGATION_DOCTRINE = (
 export const JOB_CHECK_TOOL_NAME = "check_job";
 
 // the report's first line, in whatever bold the sub-agent wraps it: "- **Status: failed.**"
-const FAILED_STATUS = /^[\s>*-]*status\**\s*:?\s*\**\s*failed\b/im;
+// One separator class between "status" and "failed", and a line prefix that stops at the line
+// break: three adjacent \s* runs could split the same spaces between them, which backtracked
+// cubically on a long run of spaces not followed by "failed".
+const FAILED_STATUS = /^[ \t>*-]*status[\s*:]*failed\b/im;
 
 export const JOB_FAILED_NOTE =
 	"[Harness note, not part of this tool result] This job failed. Before you submit it again, " +
