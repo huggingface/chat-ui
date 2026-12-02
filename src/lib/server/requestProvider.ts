@@ -54,6 +54,8 @@ export function listedDefaultProvider(model: RequestModel): string | undefined {
 
 function isListed(model: RequestModel, provider: string): boolean {
 	if (PROVIDER_POLICIES.has(provider)) return true;
-	const listed = (model.providers ?? []).map((p) => p.provider);
+	const listed = (model.providers ?? [])
+		.map((entry) => entry.provider)
+		.filter((name) => typeof name === "string" && name.trim().length > 0);
 	return listed.length === 0 || listed.includes(provider);
 }
