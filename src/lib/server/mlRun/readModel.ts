@@ -45,6 +45,21 @@ export async function findQuestion(
 	return row ? toRunQuestion(row) : undefined;
 }
 
+export async function findPendingAsk(
+	run: RunRef,
+	messageId: string
+): Promise<RunQuestion | undefined> {
+	if (!(await owns(run))) return;
+	const row = await collections.mcpElicitations.findOne({
+		conversationId: run.conversationId,
+		status: "pending",
+		"pending.kind": "ask",
+		"pending.publish": { $exists: false },
+		"pending.messageId": messageId,
+	});
+	return row ? toRunQuestion(row) : undefined;
+}
+
 export async function readLatestMessage(run: RunRef): Promise<RunMessage | undefined> {
 	const conv = await collections.conversations.findOne(ownerFilter(run), {
 		projection: { messages: { $slice: -1 } },

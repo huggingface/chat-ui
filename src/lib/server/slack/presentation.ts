@@ -20,6 +20,128 @@ export const ANSWER_ACTION = "ml_intern_answer";
 export const ANSWER_VIEW = "ml_intern_answers";
 export const STOP_ACTION = "ml_intern_stop";
 export const RESUME_ACTION = "ml_intern_resume";
+export const GRANT_BUDGET_ACTION = "ml_intern_grant_budget";
+
+const BUDGET_REPLY_FILLER_WORDS = new Set([
+	"a",
+	"an",
+	"and",
+	"approve",
+	"approved",
+	"be",
+	"budget",
+	"bump",
+	"cap",
+	"confirm",
+	"dollar",
+	"dollars",
+	"for",
+	"grant",
+	"i",
+	"increase",
+	"is",
+	"it",
+	"let",
+	"lets",
+	"limit",
+	"make",
+	"max",
+	"new",
+	"ok",
+	"okay",
+	"please",
+	"pls",
+	"plz",
+	"raise",
+	"set",
+	"session",
+	"spend",
+	"spending",
+	"sure",
+	"thanks",
+	"thank",
+	"that",
+	"the",
+	"to",
+	"ty",
+	"up",
+	"use",
+	"usd",
+	"yes",
+	"you",
+]);
+
+export function isBudgetRequest(request: ElicitationRequestPayload): boolean {
+	return (request.fields ?? []).some(
+		(f) => f.kind === "select" && f.options.some((o) => o.setBudgetUsd !== undefined)
+	);
+}
+
+/**
+ * Recognizes a short Slack reply whose intent is setting a dollar budget (e.g. "$10", "set budget to $10").
+ * Longer or multi-number requests return undefined so normal follow-ups are never hijacked.
+ */
+export function parseTypedBudgetReply(
+	text: string
+): { kind: "amount"; usd: number } | { kind: "invalid" } | undefined {
+	const cleaned = text.replace(/<@[^>]+>/g, " ").trim();
+	if (!cleaned || cleaned.length > 80) return;
+	const currencyPattern =
+		/(-?)\s*\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)|(-?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:\$|usd\b|dollars?\b)/gi;
+	const matches = [...cleaned.matchAll(currencyPattern)];
+	if (matches.length !== 1) return;
+	const match = matches[0];
+	const rawNumber = match[2] ?? match[3] ?? "";
+	const sign = match[1] === "-" ? -1 : 1;
+	const parsed = sign * Number(rawNumber.replace(/,/g, ""));
+	const remainder = `${cleaned.slice(0, match.index)}${cleaned.slice((match.index ?? 0) + match[0].length)}`;
+	const words = remainder
+		.toLowerCase()
+		.replace(/[.,!?:;'"()\-/]+/g, " ")
+		.trim()
+		.split(/\s+/)
+		.filter(Boolean);
+	if (!words.every((w) => BUDGET_REPLY_FILLER_WORDS.has(w))) return;
+	if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 10_000) return { kind: "invalid" };
+	const usd = Math.round(parsed * 100) / 100;
+	if (usd <= 0) return { kind: "invalid" };
+	return { kind: "amount", usd };
+}
+
+export function budgetConfirmBlocks(
+	usd: number,
+	threadId: string,
+	elicitationId: string,
+	confirmId: string
+): KnownBlock[] {
+	const formatted = `$${usd.toFixed(2)}`;
+	return [
+		{
+			type: "section",
+			text: plain(
+				`Typed amounts in Slack do not change the compute budget automatically. Click below to confirm setting the budget to ${formatted}, or choose an option on the question card above.`
+			),
+		},
+		{
+			type: "actions",
+			elements: [
+				{
+					type: "button",
+					action_id: GRANT_BUDGET_ACTION,
+					style: "primary",
+					text: plain(`Grant ${formatted}?`.slice(0, 75)),
+					value: JSON.stringify({ threadId, elicitationId, confirmId }),
+					confirm: {
+						title: plain("Approve compute budget"),
+						text: plain(`Set budget to ${formatted} for this ML Intern session`),
+						confirm: plain("Confirm"),
+						deny: plain("Cancel"),
+					},
+				},
+			],
+		},
+	];
+}
 
 const plain = (text: string) => ({ type: "plain_text" as const, text, emoji: false });
 /** Slack mrkdwn has no Markdown table syntax. Preserve each row as labeled fields. */
@@ -350,7 +472,13 @@ export function readAnswers(
 				if (option.value === "other" && field.allowOther) {
 					const other = values[`${key}_other`]?.answer?.value?.trim();
 					if (!other) errors[`${key}_other`] = "Write your answer here.";
-					else selected.push(other);
+					else if (
+						field.options.some((o) => o.setBudgetUsd !== undefined) &&
+						(/\$\s*\d|\d\s*\$/.test(other) || parseTypedBudgetReply(other) !== undefined)
+					) {
+						errors[`${key}_other`] =
+							"Typed amounts do not set the budget. Choose one of the budget options above.";
+					} else selected.push(other);
 				} else {
 					const n = Number(option.value);
 					if (!/^\d+$/.test(option.value) || !field.options[n])

@@ -142,6 +142,15 @@ function tooLong(q: Record<string, unknown> | null, n: number): string | undefin
 	return undefined;
 }
 
+/** Positive dollar amount named in an option label (e.g. "$5", "$0.50"); "$0" declines a raise. */
+function labelHasPositiveDollar(label: string): boolean {
+	for (const match of label.matchAll(/\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)/g)) {
+		const amount = Number(match[1].replace(/,/g, ""));
+		if (Number.isFinite(amount) && amount > 0) return true;
+	}
+	return false;
+}
+
 export type NormalizedAsk =
 	| { ok: true; payload: Omit<ElicitationRequestPayload, "elicitationId"> }
 	| { ok: false; reason: string };
@@ -218,7 +227,10 @@ export function normalizeAskUserQuestion(args: unknown): NormalizedAsk {
 		);
 		const hasDollarLabel = options.some((o) => /\$\s*\d/.test(o.label));
 		const hasGrantOption = options.some((o) => o.setBudgetUsd !== undefined);
-		if (mentionsBudget && hasDollarLabel && !hasGrantOption) {
+		const hasUnfundedDollarOption = options.some(
+			(o) => o.setBudgetUsd === undefined && labelHasPositiveDollar(o.label)
+		);
+		if (mentionsBudget && ((hasDollarLabel && !hasGrantOption) || hasUnfundedDollarOption)) {
 			return {
 				ok: false,
 				reason:

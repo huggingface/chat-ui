@@ -109,6 +109,7 @@ export interface McpElicitation extends Timestamps {
 	slackChoiceRevision?: number;
 	slackSubmitting?: boolean;
 	slackSkippedByInputId?: string;
+	slackBudgetConfirm?: { id: string; usd: number };
 	_id: ObjectId;
 	elicitationId: string;
 	conversationId: Conversation["_id"];

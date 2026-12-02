@@ -20,6 +20,10 @@ import {
 	readAnswers,
 	visibleText,
 	slackMarkdown,
+	GRANT_BUDGET_ACTION,
+	budgetConfirmBlocks,
+	isBudgetRequest,
+	parseTypedBudgetReply,
 } from "./presentation";
 import { isWorkspaceMember, threadKey, threadPrompt } from "./context";
 import type { ElicitationRequestPayload } from "$lib/types/McpElicitation";
@@ -409,5 +413,48 @@ describe("runFailureText", () => {
 		expect(runFailureText(failed(500))).toBe("The run failed. You can resume it below.");
 		expect(runFailureText()).toBe("The run failed. You can resume it below.");
 		expect(runFailureText(failed(500))).not.toContain("upstream detail");
+	});
+});
+
+describe("typed budget replies in Slack", () => {
+	it("parses short dollar replies and rejects non-budget prompts or invalid amounts", () => {
+		expect(parseTypedBudgetReply("$10")).toEqual({ kind: "amount", usd: 10 });
+		expect(parseTypedBudgetReply("<@UBOT> $10.50 please")).toEqual({ kind: "amount", usd: 10.5 });
+		expect(parseTypedBudgetReply("set budget to 25$")).toEqual({ kind: "amount", usd: 25 });
+		expect(parseTypedBudgetReply("$0")).toEqual({ kind: "invalid" });
+		expect(parseTypedBudgetReply("-$5")).toEqual({ kind: "invalid" });
+		expect(parseTypedBudgetReply("$50000")).toEqual({ kind: "invalid" });
+		expect(parseTypedBudgetReply("Move on and summarize the $10 script")).toBeUndefined();
+		expect(parseTypedBudgetReply("New request")).toBeUndefined();
+	});
+
+	it("builds a confirmation button block bound to the confirmId rather than the dollar amount", () => {
+		const blocks = budgetConfirmBlocks(10, "thread-1", "elicit-1", "confirm-1");
+		const serialized = JSON.stringify(blocks);
+		expect(serialized).toContain(GRANT_BUDGET_ACTION);
+		expect(serialized).toContain("Grant $10.00?");
+		expect(serialized).toContain("confirm-1");
+		expect(isBudgetRequest(question)).toBe(true);
+	});
+
+	it("rejects dollar amounts typed into the Other field on a budget question", () => {
+		const otherAnswer = (text: string) => ({
+			q0: {
+				answer: {
+					type: "static_select",
+					selected_option: {
+						value: "other",
+						text: { type: "plain_text" as const, text: "Other (write below)" },
+					},
+				},
+			},
+			q0_other: { answer: { type: "plain_text_input", value: text } },
+		});
+		const rejected = readAnswers(question, otherAnswer("$10"));
+		expect(rejected.errors.q0_other).toContain("do not set the budget");
+
+		const plainOther = readAnswers(question, otherAnswer("Use local CPU instead"));
+		expect(plainOther.errors).toEqual({});
+		expect(plainOther.content.q1).toBe("Use local CPU instead");
 	});
 });
