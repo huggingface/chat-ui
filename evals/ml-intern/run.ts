@@ -121,12 +121,13 @@ interface ConversationSnapshot {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const text = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
 /** the eval token reaches tool output through the hub mcp server and sandboxes */
-const redact = (value: string) => (HF_TOKEN ? value.replaceAll(HF_TOKEN, "[HF_TOKEN]") : value);
+export const redact = (value: string) =>
+	HF_TOKEN ? value.replaceAll(HF_TOKEN, "[HF_TOKEN]") : value;
 // CI logs are public
-const log = (...args: unknown[]) =>
+export const log = (...args: unknown[]) =>
 	console.error("[ml-eval]", ...args.map((a) => redact(a instanceof Error ? String(a) : text(a))));
 
-function requireEnv() {
+export function requireEnv() {
 	if (!HF_TOKEN) {
 		console.error("HF_TOKEN is required: it launches the jobs and seeds the session.");
 		process.exit(2);
@@ -148,14 +149,14 @@ async function whoami(): Promise<{
 
 // ── Stack: Mongo, seeded session, app ─────────────────────────────────────────
 
-async function startMongo() {
+export async function startMongo() {
 	const { MongoMemoryServer } = await import("mongodb-memory-server");
 	// Matches the version pinned in src/lib/server/database.ts so CI reuses the cached binary.
 	return MongoMemoryServer.create({ instance: { dbName: DB_NAME }, binary: { version: "7.0.18" } });
 }
 
 /** A user and session the app resolves from the cookie, carrying HF_TOKEN as its OAuth token. */
-async function seedSession(mongoUrl: string): Promise<{ cookie: string; username: string }> {
+export async function seedSession(mongoUrl: string): Promise<{ cookie: string; username: string }> {
 	const me = await whoami();
 	const client = await MongoClient.connect(mongoUrl, { directConnection: true });
 	try {
@@ -226,6 +227,8 @@ function appEnv(mongoUrl: string, scenarios: Scenario[]): NodeJS.ProcessEnv {
 		COOKIE_NAME,
 		COOKIE_SECURE: "false",
 		COOKIE_SAMESITE: "lax",
+		// huggingchat mode will not start without a key, the plaintext seeded token still reads
+		SESSION_OAUTH_ENCRYPTION_KEY: randomUUID(),
 		// No OAuth login: the seeded session is the user.
 		OPENID_CLIENT_ID: "",
 		OPENID_CLIENT_SECRET: "",
@@ -249,7 +252,7 @@ async function buildApp(scenarios: Scenario[]) {
 	await run("npm", ["run", "build"], appEnv("", scenarios));
 }
 
-async function startApp(
+export async function startApp(
 	mongoUrl: string,
 	scenarios: Scenario[],
 	logPath: string
@@ -278,7 +281,7 @@ async function startApp(
 
 // ── App client ────────────────────────────────────────────────────────────────
 
-class AppClient {
+export class AppClient {
 	cookie: string;
 
 	constructor(cookie: string) {
@@ -456,10 +459,11 @@ const TERMINAL_STAGES = new Set(["COMPLETED", "CANCELED", "ERROR", "DELETED"]);
  * start of the next generation), so when a turn ends its finished jobs are
  * usually still held as reservations: settle them here the way settle.ts does,
  * billed per started minute at the price frozen on the reservation. A job the
- * agent left running is cancelled, and billed up to now.
+ * agent left running is billed up to now, and cancelled unless `keepJobs`.
  */
 async function settleCost(
-	budget: MlBudget | undefined
+	budget: MlBudget | undefined,
+	keepJobs: boolean
 ): Promise<{ costUsd: number; leftRunning: string[] }> {
 	if (!budget) return { costUsd: 0, leftRunning: [] };
 	let micro = budget.spentMicroUsd;
@@ -480,7 +484,7 @@ async function settleCost(
 		const stage = (job.status as { stage?: string } | undefined)?.stage;
 		if (!stage || !TERMINAL_STAGES.has(stage)) {
 			leftRunning.push(r.jobId);
-			await fetch(`${url}/cancel`, { method: "POST", headers }).catch(() => {});
+			if (!keepJobs) await fetch(`${url}/cancel`, { method: "POST", headers }).catch(() => {});
 		}
 		const started = job.startedAt ?? job.started_at;
 		const finished = job.finishedAt ?? job.finished_at;
@@ -766,7 +770,7 @@ async function runHiddenCheck(args: string[], names: RunNames): Promise<HiddenRe
 }
 
 /** the run conversations as the daily export writes them, relaxed ejson gzipped one per line */
-async function exportConversations(mongoUrl: string, ids: string[], dir: string) {
+export async function exportConversations(mongoUrl: string, ids: string[], dir: string) {
 	const client = await MongoClient.connect(mongoUrl, { directConnection: true });
 	try {
 		const docs = await client
@@ -803,7 +807,13 @@ async function measureConversations(
 
 // ── One scenario ──────────────────────────────────────────────────────────────
 
-async function runScenario(client: AppClient, scenario: Scenario, repeat: number, names: RunNames) {
+export async function runScenario(
+	client: AppClient,
+	scenario: Scenario,
+	repeat: number,
+	names: RunNames,
+	{ keepJobs = false }: { keepJobs?: boolean } = {}
+) {
 	const prompt = fill(scenario.prompt, names);
 	const label = `${scenario.name}#${repeat}`;
 	log(`▶ ${label}: ${prompt}`);
@@ -878,7 +888,7 @@ async function runScenario(client: AppClient, scenario: Scenario, repeat: number
 	const artifactMinutes = await watcher.stop();
 
 	const snapshot = await client.getConversation(conv.id);
-	const { costUsd, leftRunning } = await settleCost(snapshot.mlBudget);
+	const { costUsd, leftRunning } = await settleCost(snapshot.mlBudget, keepJobs);
 	const finalAnswer =
 		[...updates]
 			.reverse()
@@ -922,7 +932,9 @@ async function runScenario(client: AppClient, scenario: Scenario, repeat: number
 		turnStatus,
 	};
 	if (leftRunning.length)
-		log(`  ${label} cancelled jobs it left running: ${leftRunning.join(", ")}`);
+		log(
+			`  ${label} ${keepJobs ? "left jobs running" : "cancelled jobs it left running"}: ${leftRunning.join(", ")}`
+		);
 
 	return {
 		name: scenario.name,
@@ -1162,7 +1174,10 @@ async function main() {
 	process.exit(0);
 }
 
-main().catch((err) => {
-	console.error(err);
-	process.exit(1);
-});
+// single.ts imports from this file
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	main().catch((err) => {
+		console.error(err);
+		process.exit(1);
+	});
+}
