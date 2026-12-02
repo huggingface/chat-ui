@@ -735,13 +735,20 @@ export async function generateConversationResponse({
 				let parkedAgain = false;
 				if (resumeElicitationId) {
 					const { resumeParkedToolCall } = await import("$lib/server/mcp/resumeElicitation");
+					const { withOAuthAuthorizationAll } = await import("$lib/server/mcp/oauth/serverAuth");
+					// The browser sends a user-added server's OAuth connection, not its token: resolve it
+					// as the tool loop does, or the resumed call reaches the server unauthenticated (401).
+					const extraServers = await withOAuthAuthorizationAll(
+						locals,
+						(locals as unknown as { mcp?: { selectedServers?: McpServerConfig[] } })?.mcp
+							?.selectedServers
+					);
 					const outcome = await resumeParkedToolCall({
 						conversationId: convId,
 						elicitationId: resumeElicitationId,
 						claimed: claimedResume,
 						generationId: effectiveGenerationId,
-						extraServers: (locals as unknown as { mcp?: { selectedServers?: McpServerConfig[] } })
-							?.mcp?.selectedServers,
+						extraServers,
 						signal: ctrl.signal,
 						mayPark: true,
 					});
