@@ -226,6 +226,8 @@ function appEnv(mongoUrl: string, scenarios: Scenario[]): NodeJS.ProcessEnv {
 		COOKIE_NAME,
 		COOKIE_SECURE: "false",
 		COOKIE_SAMESITE: "lax",
+		// huggingchat mode will not start without a key, the plaintext seeded token still reads
+		SESSION_OAUTH_ENCRYPTION_KEY: randomUUID(),
 		// No OAuth login: the seeded session is the user.
 		OPENID_CLIENT_ID: "",
 		OPENID_CLIENT_SECRET: "",
