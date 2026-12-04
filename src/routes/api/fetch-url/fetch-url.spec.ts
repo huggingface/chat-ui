@@ -45,6 +45,7 @@ describe("GET /api/fetch-url", () => {
 		const response = await call({ sessionId: "s", user: { _id: "u" } });
 		expect(response.status).toBe(200);
 		expect(ssrfSafeFetch).toHaveBeenCalledOnce();
+		expect(response.headers.get("cache-control")).toBe("private, max-age=3600");
 	});
 
 	it("still serves anonymous callers when login is disabled", async () => {

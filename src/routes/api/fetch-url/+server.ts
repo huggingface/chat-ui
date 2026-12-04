@@ -103,7 +103,7 @@ export async function GET({ url, locals }) {
 	const headers: HeadersInit = {
 		"Content-Type": safeContentType,
 		"X-Forwarded-Content-Type": originalContentType,
-		"Cache-Control": "public, max-age=3600",
+		"Cache-Control": "private, max-age=3600",
 		...(contentDisposition ? { "Content-Disposition": contentDisposition } : {}),
 		...SECURITY_HEADERS,
 	};
