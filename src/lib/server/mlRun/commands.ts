@@ -329,3 +329,103 @@ export async function shareAnswer(run: RunRef, elicitationId: string) {
 		{ $set: { slackShareAnswer: true } }
 	);
 }
+
+/**
+ * Records a server-held budget confirmation offer for a typed Slack reply so the follow-up button
+ * reads the approved dollar amount from the database rather than trusting button payload data.
+ */
+export async function stageSlackBudgetConfirm(
+	run: RunRef,
+	elicitationId: string,
+	usd: number
+): Promise<string | undefined> {
+	if (!(await owns(run))) return;
+	if (!Number.isFinite(usd) || usd <= 0 || usd > 10_000) return;
+	const normalized = Math.round(usd * 100) / 100;
+	if (normalized <= 0) return;
+	const id = randomUUID();
+	const res = await collections.mcpElicitations.updateOne(
+		{
+			conversationId: run.conversationId,
+			elicitationId,
+			status: "pending",
+			"pending.kind": "ask",
+			"pending.publish": { $exists: false },
+		},
+		{ $set: { slackBudgetConfirm: { id, usd: normalized }, updatedAt: new Date() } }
+	);
+	return res.modifiedCount > 0 ? id : undefined;
+}
+
+/**
+ * Applies the typed Slack budget confirmation matching `confirmId` and answers the pending ask.
+ */
+export async function confirmSlackBudget(
+	run: RunRef,
+	elicitationId: string,
+	confirmId: string
+): Promise<SubmitResult> {
+	if (!(await owns(run))) return { ok: false, status: 404, error: "Unknown elicitation." };
+	const doc = await collections.mcpElicitations.findOne({
+		conversationId: run.conversationId,
+		elicitationId,
+	});
+	if (!doc) return { ok: false, status: 404, error: "Unknown elicitation." };
+	if (doc.status !== "pending") return { ok: false, status: 409, error: "Already answered." };
+	if (
+		doc.pending?.kind !== "ask" ||
+		doc.pending.publish ||
+		doc.slackBudgetConfirm?.id !== confirmId
+	) {
+		return { ok: false, status: 409, error: "This budget confirmation is no longer active." };
+	}
+	const usd = doc.slackBudgetConfirm.usd;
+	if (!Number.isFinite(usd) || usd <= 0 || usd > 10_000) {
+		return { ok: false, status: 409, error: "This budget confirmation is no longer active." };
+	}
+	const field = doc.request.fields?.length === 1 ? doc.request.fields[0] : undefined;
+	if (field?.kind !== "select" || field.multiple) {
+		return { ok: false, status: 409, error: "Please use the buttons on the question card." };
+	}
+	const existing = field.options.find((o) => o.setBudgetUsd === usd);
+	const baseLabel = `Set budget to $${usd.toFixed(2)}`;
+	const hasConflictingValue =
+		!existing && field.options.some((o) => o.value === baseLabel && o.setBudgetUsd !== usd);
+	const optionValue = existing
+		? existing.value
+		: hasConflictingValue
+			? `${baseLabel} (${confirmId.slice(0, 6)})`
+			: baseLabel;
+
+	const update = await collections.mcpElicitations.updateOne(
+		{
+			_id: doc._id,
+			status: "pending",
+			"slackBudgetConfirm.id": confirmId,
+		},
+		{
+			...(existing
+				? {}
+				: {
+						$push: {
+							"request.fields.0.options": {
+								value: optionValue,
+								label: baseLabel,
+								description: "Confirmed from Slack reply.",
+								setBudgetUsd: usd,
+							},
+						},
+					}),
+			$set: { slackShareAnswer: true, updatedAt: new Date() },
+		}
+	);
+	if (update.matchedCount === 0) {
+		return { ok: false, status: 409, error: "This budget confirmation is no longer active." };
+	}
+	return submitElicitationAnswer({
+		conversationId: run.conversationId,
+		elicitationId,
+		action: "accept",
+		content: { [field.name]: optionValue },
+	});
+}

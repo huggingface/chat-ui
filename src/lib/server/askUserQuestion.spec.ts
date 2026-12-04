@@ -433,4 +433,20 @@ describe("budget questions must carry real grants", () => {
 		});
 		expect(payload.fields).toHaveLength(1);
 	});
+
+	it("bounces a budget question when one option grants budget and another positive dollar label omits setBudgetUsd", () => {
+		const result = normalizeAskUserQuestion({
+			questions: [
+				question({
+					question: "What compute budget should I reserve against?",
+					options: [
+						{ label: "$1 — tiny check", description: "Minimal.", setBudgetUsd: 1 },
+						{ label: "$10 — larger check", description: "Covers more steps." },
+					],
+				}),
+			],
+		});
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.reason).toContain("setBudgetUsd");
+	});
 });
