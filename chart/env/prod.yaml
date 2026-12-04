@@ -119,6 +119,8 @@ envVars:
   MODELS: >
     [
       { "id": "omni", "supportsArtifacts": true },
+      { "id": "Qwen/Qwen4-35B-A3B", "description": "Hybrid-attention Qwen4 MoE with 3B active, vision, and 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
+      { "id": "zai-org/GLM-5", "description": "Flagship 744B MoE for agentic reasoning, coding, and creative writing.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "Amazon-FMR/Ergo", "description": "Amazon's 1.1T MoE with 55B active for agentic coding and 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "Qwen/Qwen3.8-Flash-Next", "description": "Qwen4-architecture preview MoE with 6B active, vision, and adjustable thinking.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "tencent/Hy4-flash", "description": "Cost-efficient 220B vision MoE with 12B active and 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
