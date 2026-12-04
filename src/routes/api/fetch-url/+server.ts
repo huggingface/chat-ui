@@ -1,6 +1,7 @@
 import { error } from "@sveltejs/kit";
 import { logger } from "$lib/server/logger.js";
 import { isValidUrl, ssrfSafeFetch } from "$lib/server/urlSafety";
+import { loginEnabled } from "$lib/server/auth";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 const FETCH_TIMEOUT = 30000; // 30 seconds
@@ -14,7 +15,11 @@ const SECURITY_HEADERS: HeadersInit = {
 	"Referrer-Policy": "no-referrer",
 };
 
-export async function GET({ url }) {
+export async function GET({ url, locals }) {
+	if (loginEnabled && !locals.user) {
+		throw error(401, "You have to be logged in.");
+	}
+
 	const targetUrl = url.searchParams.get("url");
 
 	if (!targetUrl) {
