@@ -3,6 +3,7 @@ import {
 	discardRunSession,
 	openRunSession,
 	sendTurn,
+	setRunModel,
 	stopRun,
 	supersedeQuestion,
 	type TurnInput,
@@ -52,6 +53,25 @@ export async function ensureConversation(
 	}
 }
 
+/**
+ * The model picked on the status card is held on the thread until a new request starts. Switching
+ * the conversation at once would move a parked task onto the new model when its job or answer
+ * arrives, and a turn that is still generating would overwrite the switch's history backfill.
+ */
+export async function applyPendingModel(
+	thread: Pick<SlackThread, "_id" | "conversationId">,
+	user: User
+): Promise<void> {
+	const pendingModel = (await collections.slackThreads.findOne({ _id: thread._id }))?.pendingModel;
+	if (!pendingModel) return;
+	// false when the model has since left the configured set, the pick is dropped either way
+	await setRunModel({ conversationId: thread.conversationId, ownerId: user._id }, pendingModel);
+	await collections.slackThreads.updateOne(
+		{ _id: thread._id, pendingModel },
+		{ $unset: { pendingModel: "" } }
+	);
+}
+
 export async function runSlackTurn(
 	thread: SlackThread,
 	user: User,
@@ -61,6 +81,8 @@ export async function runSlackTurn(
 ): Promise<void> {
 	if (thread.hfUserId && !thread.hfUserId.equals(user._id))
 		throw new Error("Slack session owner does not match the connected user.");
+	// an answered question continues the task it belongs to, on the model that asked it
+	if (!input.resumeElicitationId) await applyPendingModel(thread, user);
 	await sendTurn({
 		conversationId: thread.conversationId,
 		locals: resolvedLocals ?? (await threadLocals(thread, user)),

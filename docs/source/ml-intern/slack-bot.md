@@ -43,7 +43,7 @@ ML Intern adds 👀 to your message when it picks up a request and ✅ when it's
 Each request gets a status card in the thread. The card shows whether ML Intern is working, waiting for you or done, how long the request has taken, and how much compute it has spent against its budget. Progress updates and the final result are posted below it. The card's buttons let you:
 
 - **Stop assistant**: stop the run. Jobs it has already launched on the Hub keep running, so cancel them from your [Jobs page](https://huggingface.co/settings/jobs) if needed.
-- **Model menu**: pick the model this thread runs on. Only the person who started the thread can change it, and the change applies from your next message: a request that is already running finishes on the model it started with. New threads start on the default model.
+- **Model menu**: pick the model this thread runs on. Only the person who started the thread can change it, and the change applies from your next message: a request that is already running, or waiting on a job or your answer, finishes on the model it started with. New threads start on the default model.
 - **Retry**: rerun a request that failed or was interrupted. This can repeat compute, so check your Jobs first.
 - **Download trace**: get the full conversation as a JSONL file, sent to you by DM.
 - **Open in HuggingChat**: see the session, including tool calls and results.

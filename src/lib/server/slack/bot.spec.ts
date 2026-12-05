@@ -2401,6 +2401,8 @@ describe("Slack model picker", () => {
 	}
 	const model = async (thread: SlackThread) =>
 		(await collections.conversations.findOne({ _id: thread.conversationId }))?.model;
+	const pending = async (thread: SlackThread) =>
+		(await collections.slackThreads.findOne({ _id: thread._id }))?.pendingModel;
 
 	it("offers the configured models on the status card with the current one selected", async () => {
 		mocks.modelIds = ["org/alpha", "org/beta"];
@@ -2420,11 +2422,20 @@ describe("Slack model picker", () => {
 		expect(JSON.stringify(mocks.post.mock.lastCall?.[0].blocks)).not.toContain(MODEL_ACTION);
 	});
 
-	it("lets the owner switch the session's model and refreshes the card", async () => {
+	it("holds the owner's pick for the next request and shows it on the card", async () => {
 		mocks.modelIds = ["org/alpha", "org/beta"];
-		const { thread, handler } = await session();
+		const { bot, thread, handler } = await session();
 		await handler(pick("OWNER", "org/beta"));
-		expect(await model(thread)).toBe("org/beta");
+		// the running task keeps its model until a new request starts
+		expect(await model(thread)).toBe("org/alpha");
+		expect(await pending(thread)).toBe("org/beta");
+		const stored = await collections.slackThreads.findOne({ _id: thread._id });
+		if (!stored) throw Error("No thread");
+		await bot["publishSessionStatus"](stored, "working", []);
+		const sent = [...mocks.post.mock.calls, ...mocks.update.mock.calls].at(-1)?.[0];
+		expect(JSON.stringify(sent.blocks)).toContain(
+			'"initial_option":{"text":{"type":"plain_text","text":"beta"'
+		);
 		expect(mocks.ephemeral).toHaveBeenCalledWith(
 			expect.objectContaining({ user: "OWNER", text: expect.stringContaining("beta") })
 		);
@@ -2436,5 +2447,6 @@ describe("Slack model picker", () => {
 		await handler(pick("ALICE", "org/beta"));
 		await handler(pick("OWNER", "org/gamma"));
 		expect(await model(thread)).toBe("org/alpha");
+		expect(await pending(thread)).toBeUndefined();
 	});
 });

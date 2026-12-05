@@ -49,7 +49,6 @@ import {
 	reserveSideQuestionQuota,
 	runExists,
 	runModels,
-	setRunModel,
 	shareAnswer,
 	sharedAnswers,
 	stageChoice,
@@ -670,17 +669,22 @@ export class MlSlackBot {
 			const thread = await this.owned(found._id, body.user.id, body.team?.id, false);
 			if (!thread) return;
 			const model = runModels().find((m) => m.id === action.selected_option.value);
-			const switched = !!model && (await setRunModel(this.runOf(thread), model.id));
+			if (model)
+				await collections.slackThreads.updateOne(
+					{ _id: thread._id },
+					{ $set: { pendingModel: model.id, watching: true } }
+				);
 			await this.tell(
 				thread.teamId,
 				thread.channel,
 				body.user.id,
-				switched
+				model
 					? `ML Intern will use ${model.label} from your next message in this thread. A task that is already running finishes on the model it started with.`
 					: "That model is no longer available. Pick another one.",
 				thread.threadTs
 			);
-			await collections.slackThreads.updateOne({ _id: thread._id }, { $set: { watching: true } });
+			if (!model) return;
+			thread.pendingModel = model.id;
 			await this.render(thread).catch(() =>
 				logger.warn("[slack] Immediate model update failed; polling will retry.")
 			);
@@ -1620,7 +1624,7 @@ export class MlSlackBot {
 			...messageBlocks("", actions).flatMap((block) =>
 				block.type === "actions" ? block.elements : []
 			),
-			...modelSelect(available, run.model),
+			...modelSelect(available, thread.pendingModel ?? run.model),
 			...(viewUrl
 				? [
 						{
