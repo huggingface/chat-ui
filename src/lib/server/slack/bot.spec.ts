@@ -17,6 +17,7 @@ import {
 	ANSWER_VIEW,
 	RESUME_ACTION,
 	STOP_ACTION,
+	MODEL_ACTION,
 	PICK_ACTION,
 	SELECT_ACTION,
 	SUBMIT_ACTION,
@@ -42,6 +43,7 @@ const mocks = vi.hoisted(() => ({
 	sideQuestion: vi.fn(),
 	views: vi.fn(),
 	tokens: [] as string[],
+	modelIds: [] as string[],
 	authorize: undefined as
 		| ((source: { teamId?: string }, body?: { type?: string }) => Promise<{ botToken?: string }>)
 		| undefined,
@@ -49,6 +51,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("$lib/server/mlSideQuestion", () => ({
 	answerSideQuestion: mocks.sideQuestion,
 	SIDE_QUESTION_MAX_CHARS: 4000,
+}));
+vi.mock("$lib/server/mlAssistantModels", async (original) => ({
+	...(await original<typeof import("$lib/server/mlAssistantModels")>()),
+	mlAssistantModelIds: () => mocks.modelIds,
 }));
 vi.mock("./identity", async (importOriginal) => {
 	const original = await importOriginal<typeof import("./identity")>();
@@ -141,6 +147,7 @@ beforeEach(async () => {
 	vi.clearAllMocks();
 	mocks.handlers.clear();
 	mocks.tokens.length = 0;
+	mocks.modelIds = [];
 	mocks.users.mockImplementation(async ({ user }: { user: string }) => ({
 		user: { id: user, team_id: "T123" },
 	}));
@@ -2362,5 +2369,72 @@ describe("other workspaces", () => {
 			"acme-event"
 		);
 		expect(mocks.ephemeral).not.toHaveBeenCalled();
+	});
+});
+
+describe("Slack model picker", () => {
+	const pick = (user: string, value: string) => ({
+		ack: vi.fn(),
+		body: {
+			type: "block_actions",
+			user: { id: user },
+			team: { id: "T123" },
+			channel: { id: "C123" },
+			message: { thread_ts: "100.0" },
+		},
+		action: { type: "static_select", selected_option: { value } },
+	});
+	async function session() {
+		const { user, locals } = await createTestUser();
+		const bot = new MlSlackBot(settings, user);
+		await bot.receive({ channel: "C123", user: "OWNER", text: "Go", ts: "100.0" }, "T123", "M1");
+		const thread = await collections.slackThreads.findOne({});
+		if (!thread) throw Error("No thread");
+		await createTestConversation(locals, {
+			_id: thread.conversationId,
+			model: "org/alpha",
+			messages: [{ id: crypto.randomUUID(), from: "assistant", content: "Working" }],
+		});
+		const handler = mocks.handlers.get(MODEL_ACTION);
+		if (!handler) throw Error("No handler");
+		return { bot, thread, handler };
+	}
+	const model = async (thread: SlackThread) =>
+		(await collections.conversations.findOne({ _id: thread.conversationId }))?.model;
+
+	it("offers the configured models on the status card with the current one selected", async () => {
+		mocks.modelIds = ["org/alpha", "org/beta"];
+		const { bot, thread } = await session();
+		await bot["publishSessionStatus"](thread, "working", []);
+		const select = mocks.post.mock.lastCall?.[0].blocks
+			.flatMap((b: { elements?: unknown[] }) => b.elements ?? [])
+			.find((e: { action_id?: string }) => e.action_id === MODEL_ACTION);
+		expect(select.options.map((o: { value: string }) => o.value)).toEqual(mocks.modelIds);
+		expect(select.initial_option).toMatchObject({ value: "org/alpha", text: { text: "alpha" } });
+	});
+
+	it("shows no picker when there is only one model", async () => {
+		mocks.modelIds = ["org/alpha"];
+		const { bot, thread } = await session();
+		await bot["publishSessionStatus"](thread, "working", []);
+		expect(JSON.stringify(mocks.post.mock.lastCall?.[0].blocks)).not.toContain(MODEL_ACTION);
+	});
+
+	it("lets the owner switch the session's model and refreshes the card", async () => {
+		mocks.modelIds = ["org/alpha", "org/beta"];
+		const { thread, handler } = await session();
+		await handler(pick("OWNER", "org/beta"));
+		expect(await model(thread)).toBe("org/beta");
+		expect(mocks.ephemeral).toHaveBeenCalledWith(
+			expect.objectContaining({ user: "OWNER", text: expect.stringContaining("beta") })
+		);
+	});
+
+	it("ignores other people and models outside the configured set", async () => {
+		mocks.modelIds = ["org/alpha", "org/beta"];
+		const { thread, handler } = await session();
+		await handler(pick("ALICE", "org/beta"));
+		await handler(pick("OWNER", "org/gamma"));
+		expect(await model(thread)).toBe("org/alpha");
 	});
 });

@@ -48,6 +48,8 @@ import {
 	releaseChoices,
 	reserveSideQuestionQuota,
 	runExists,
+	runModels,
+	setRunModel,
 	shareAnswer,
 	sharedAnswers,
 	stageChoice,
@@ -94,6 +96,8 @@ import {
 	ANSWER_VIEW,
 	STOP_ACTION,
 	RESUME_ACTION,
+	MODEL_ACTION,
+	modelSelect,
 	chunks,
 	messageBlocks,
 	questionModal,
@@ -654,6 +658,32 @@ export class MlSlackBot {
 				expectedMessageId: messageId,
 				expectedGenerationId: generationId,
 			});
+		});
+		this.app.action(MODEL_ACTION, async ({ ack, body, action }) => {
+			await ack();
+			if (body.type !== "block_actions" || action.type !== "static_select") return;
+			const threadTs = body.message?.thread_ts;
+			const channel = body.channel?.id;
+			if (!channel || typeof threadTs !== "string") return;
+			const found = await collections.slackThreads.findOne({ channel, threadTs });
+			if (!found) return;
+			const thread = await this.owned(found._id, body.user.id, body.team?.id, false);
+			if (!thread) return;
+			const model = runModels().find((m) => m.id === action.selected_option.value);
+			const switched = !!model && (await setRunModel(this.runOf(thread), model.id));
+			await this.tell(
+				thread.teamId,
+				thread.channel,
+				body.user.id,
+				switched
+					? `ML Intern will use ${model.label} from your next message in this thread. A task that is already running finishes on the model it started with.`
+					: "That model is no longer available. Pick another one.",
+				thread.threadTs
+			);
+			await collections.slackThreads.updateOne({ _id: thread._id }, { $set: { watching: true } });
+			await this.render(thread).catch(() =>
+				logger.warn("[slack] Immediate model update failed; polling will retry.")
+			);
 		});
 		this.app.action("ml_intern_trace", async ({ ack, body, action }) => {
 			await ack();
@@ -1573,6 +1603,7 @@ export class MlSlackBot {
 		if (!run) return;
 		const { budget, plan } = run;
 		const _id = `${thread._id}:status:${run.cardMessageId}`;
+		const available = runModels();
 		const delivery = await collections.slackDeliveries.findOne({ _id });
 		const steps = plan?.steps
 			.map((s, i) => {
@@ -1589,6 +1620,7 @@ export class MlSlackBot {
 			...messageBlocks("", actions).flatMap((block) =>
 				block.type === "actions" ? block.elements : []
 			),
+			...modelSelect(available, run.model),
 			...(viewUrl
 				? [
 						{

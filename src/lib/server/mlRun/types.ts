@@ -64,6 +64,13 @@ export interface RunStatus {
 	cardMessageId: string;
 	budget?: MlBudget;
 	plan: PlanState | null;
+	/** the model the next turn runs on */
+	model: string;
+}
+
+export interface RunModel {
+	id: string;
+	label: string;
 }
 
 export interface TurnInput {

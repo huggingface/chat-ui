@@ -20,6 +20,7 @@ export const ANSWER_ACTION = "ml_intern_answer";
 export const ANSWER_VIEW = "ml_intern_answers";
 export const STOP_ACTION = "ml_intern_stop";
 export const RESUME_ACTION = "ml_intern_resume";
+export const MODEL_ACTION = "ml_intern_model";
 
 const plain = (text: string) => ({ type: "plain_text" as const, text, emoji: false });
 /** Slack mrkdwn has no Markdown table syntax. Preserve each row as labeled fields. */
@@ -186,6 +187,29 @@ export function slackMarkdown(text: string, mentions: readonly string[] = []): s
 			})
 			.join("");
 	return render(Lexer.lex(readableTables(text), { gfm: true })).trim();
+}
+
+/** the session's model picker, nothing unless there is a choice to make */
+export function modelSelect(
+	options: ReadonlyArray<{ id: string; label: string }>,
+	current: string
+) {
+	// Slack rejects option values over 150 characters and more than 100 options.
+	const choices = options
+		.filter((o) => o.id.length <= 150)
+		.slice(0, 100)
+		.map((o) => ({ text: plain(o.label.slice(0, 75)), value: o.id }));
+	if (choices.length < 2) return [];
+	const selected = choices.find((c) => c.value === current);
+	return [
+		{
+			type: "static_select" as const,
+			action_id: MODEL_ACTION,
+			placeholder: plain("Model"),
+			options: choices,
+			...(selected ? { initial_option: selected } : {}),
+		},
+	];
 }
 
 export function messageBlocks(
