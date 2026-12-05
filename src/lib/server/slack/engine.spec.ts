@@ -4,7 +4,13 @@ import { ObjectId } from "mongodb";
 import { createTestUser, cleanupTestData } from "$lib/server/api/__tests__/testHelpers";
 import { streamFor, type Round } from "$lib/server/textGeneration/__tests__/replayHarness";
 import { getOrCreateThread, enqueueInput, inputKey, SlackLeader } from "./store";
-import { ensureConversation, runSlackTurn, stopSlackTurn, skipSlackQuestion } from "./engine";
+import {
+	applyPendingModel,
+	ensureConversation,
+	runSlackTurn,
+	stopSlackTurn,
+	skipSlackQuestion,
+} from "./engine";
 import { questionModal, readAnswers } from "./presentation";
 import { submitElicitationAnswer } from "$lib/server/mcp/elicitation";
 import { kickAnsweredAsk } from "$lib/server/generation/askResume";
@@ -52,6 +58,7 @@ vi.mock("$lib/utils/mlAssistantFlag", () => ({ ML_ASSISTANT_MODE: true }));
 vi.mock("$lib/server/mlAssistantModels", async (original) => ({
 	...(await original<typeof import("$lib/server/mlAssistantModels")>()),
 	resolveMlAssistantModel: () => "test-org/test-model",
+	mlAssistantModelIds: () => ["test-org/test-model", "test-org/other-model"],
 }));
 vi.mock("$lib/server/mcp/registry", () => ({
 	getMcpServers: () => [],
@@ -687,4 +694,32 @@ it("allows an explicit retry of a failed input but deduplicates concurrent click
 	expect(row?.status).toBe("queued");
 	expect(row?.error).toBeUndefined();
 	expect(row?.failureNotified).toBeUndefined();
+});
+
+describe("Slack model pick", () => {
+	const model = async (thread: { conversationId: ObjectId }) =>
+		(await collections.conversations.findOne({ _id: thread.conversationId }))?.model;
+	const pick = (thread: { _id: string }, pendingModel: string) =>
+		collections.slackThreads.updateOne({ _id: thread._id }, { $set: { pendingModel } });
+
+	it("switches the conversation when the next request starts, then clears the pick", async () => {
+		const { thread, user } = await setup();
+		await pick(thread, "test-org/other-model");
+		expect(await model(thread)).toBe("test-org/test-model");
+		await applyPendingModel(thread, user);
+		expect(await model(thread)).toBe("test-org/other-model");
+		expect(
+			(await collections.slackThreads.findOne({ _id: thread._id }))?.pendingModel
+		).toBeUndefined();
+	});
+
+	it("drops a pick that is no longer offered", async () => {
+		const { thread, user } = await setup();
+		await pick(thread, "test-org/removed-model");
+		await applyPendingModel(thread, user);
+		expect(await model(thread)).toBe("test-org/test-model");
+		expect(
+			(await collections.slackThreads.findOne({ _id: thread._id }))?.pendingModel
+		).toBeUndefined();
+	});
 });
