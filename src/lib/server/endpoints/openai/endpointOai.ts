@@ -259,6 +259,12 @@ export async function endpointOai(
 							: "") || "";
 					messagesOpenAI[0].content =
 						normalizedPreprompt + (userSystemPrompt ? "\n\n" + userSystemPrompt : "");
+				} else if (
+					typeof messagesOpenAI[0].content === "string" &&
+					!messagesOpenAI[0].content.trim()
+				) {
+					// Some OpenAI-compatible servers reject empty system messages.
+					messagesOpenAI = messagesOpenAI.slice(1);
 				}
 			} else {
 				// Insert a system message only if the preprompt is non-empty
