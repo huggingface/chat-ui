@@ -23,14 +23,10 @@ type FetchFn = typeof globalThis.fetch;
 // Route params (conversation ids, model ids) are decoded by SvelteKit before they
 // reach us. Re-encoding every segment stops a value such as "%5C..%5C.." (encoded
 // backslashes, which the WHATWG URL parser treats as path separators) from escaping
-// the intended path and reaching arbitrary upstream endpoints.
-function encodePathSegment(value: string): string {
-	return encodeURIComponent(value);
-}
-
-// Model ids legitimately contain a single "/" (namespace/model), so encode each
-// segment on its own and keep the slash between them.
-function encodeModelId(value: string): string {
+// the intended path and reaching arbitrary upstream endpoints. Model ids and file
+// names legitimately contain "/", so encode each segment on its own and keep the
+// slashes between them.
+function encodePath(value: string): string {
 	return value.split("/").map(encodeURIComponent).join("/");
 }
 
@@ -115,13 +111,13 @@ export function useAPIClient({
 		conversations: Object.assign(
 			// client.conversations({ id: "..." }) — returns endpoint for /conversations/:id
 			(params: { id: string }) => {
-				const id = encodePathSegment(params.id);
+				const id = encodeURIComponent(params.id);
 				return {
 					...endpoint(fetcher, `${baseUrl}/conversations/${id}`),
 					message: (msgParams: { messageId: string }) =>
 						endpoint(
 							fetcher,
-							`${baseUrl}/conversations/${id}/message/${encodePathSegment(msgParams.messageId)}`
+							`${baseUrl}/conversations/${id}/message/${encodeURIComponent(msgParams.messageId)}`
 						),
 					registry: Object.assign(endpoint(fetcher, `${baseUrl}/conversations/${id}/registry`), {
 						stop: (serviceId: string) =>
@@ -131,10 +127,7 @@ export function useAPIClient({
 							),
 					}),
 					files: (name: string) =>
-						endpoint(
-							fetcher,
-							`${baseUrl}/conversations/${id}/files/${name.split("/").map(encodeURIComponent).join("/")}`
-						),
+						endpoint(fetcher, `${baseUrl}/conversations/${id}/files/${encodePath(name)}`),
 					runs: (runId: string) =>
 						endpoint(fetcher, `${baseUrl}/conversations/${id}/runs/${encodeURIComponent(runId)}`),
 				};
@@ -154,8 +147,7 @@ export function useAPIClient({
 		models: Object.assign(
 			// client.models({ id: "org/name" }) — per-model detail (providers, parameters).
 			// Model ids may contain a slash; the path resolves to /models/[namespace]([/model]).
-			(params: { id: string }) =>
-				endpoint(fetcher, `${baseUrl}/models/${encodeModelId(params.id)}`),
+			(params: { id: string }) => endpoint(fetcher, `${baseUrl}/models/${encodePath(params.id)}`),
 			{
 				...endpoint(fetcher, `${baseUrl}/models`),
 				old: endpoint(fetcher, `${baseUrl}/models/old`),
