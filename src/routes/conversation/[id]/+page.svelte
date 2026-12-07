@@ -550,7 +550,10 @@
 		const runConvId = convId;
 		const streamingMode = resolveStreamingMode($settings);
 
-		const url = new URL(`${base}/conversation/${runConvId}/stream`, window.location.href);
+		const url = new URL(
+			`${base}/conversation/${encodeURIComponent(runConvId)}/stream`,
+			window.location.href
+		);
 		url.searchParams.set("messageId", lastAssistant.id);
 		url.searchParams.set("fromSeq", String(lastAssistant.materializedSeq ?? 0));
 
@@ -638,7 +641,10 @@
 			signal: controller.signal,
 			initialDelayMs,
 			probe: async (signal) => {
-				const response = await fetch(`${base}/api/v2/conversations/${runConvId}`, { signal });
+				const response = await fetch(
+					`${base}/api/v2/conversations/${encodeURIComponent(runConvId)}`,
+					{ signal }
+				);
 				// Only the status matters, and the body can be the whole conversation.
 				void response.body?.cancel();
 				return response.status < 500;
@@ -729,13 +735,16 @@
 		}
 
 		const sendStopRequest = async () => {
-			const response = await fetch(`${base}/conversation/${page.params.id}/stop-generating`, {
-				method: "POST",
-				...(stopPoint && {
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify(stopPoint),
-				}),
-			});
+			const response = await fetch(
+				`${base}/conversation/${encodeURIComponent(convId)}/stop-generating`,
+				{
+					method: "POST",
+					...(stopPoint && {
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify(stopPoint),
+					}),
+				}
+			);
 			if (!response.ok) {
 				throw new Error(`Stop request failed: ${response.status}`);
 			}

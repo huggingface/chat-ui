@@ -99,7 +99,7 @@ export async function fetchMessageUpdates(
 
 	form.append("data", optsJSON);
 
-	const response = await fetch(`${opts.base}/conversation/${conversationId}`, {
+	const response = await fetch(`${opts.base}/conversation/${encodeURIComponent(conversationId)}`, {
 		method: "POST",
 		body: form,
 		signal: abortController.signal,
