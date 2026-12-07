@@ -26,7 +26,7 @@ type FetchFn = typeof globalThis.fetch;
 // the intended path and reaching arbitrary upstream endpoints. Model ids and file
 // names legitimately contain "/", so encode each segment on its own and keep the
 // slashes between them.
-function encodePath(value: string): string {
+export function encodePath(value: string): string {
 	return value.split("/").map(encodeURIComponent).join("/");
 }
 
