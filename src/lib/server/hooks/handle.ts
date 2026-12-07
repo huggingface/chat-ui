@@ -91,6 +91,14 @@ export async function handleRequest({ event, resolve }: HandleInput): Promise<Re
 				return errorResponse(400, "Malformed URI");
 			}
 
+			// A backslash in the decoded path is never legitimate here. The WHATWG URL
+			// parser treats "\" as a path separator, so an encoded "%5C" lets a route
+			// param escape its intended path (e.g. /chat/conversations/..%5C..). Reject
+			// it before any routing or server-side fetch can act on the traversal.
+			if (decodeURIComponent(event.url.pathname).includes("\\")) {
+				return errorResponse(400, "Malformed URI");
+			}
+
 			if (event.route.id === "/admin" || event.route.id?.startsWith("/admin/")) {
 				const ADMIN_SECRET = config.ADMIN_API_SECRET || config.PARQUET_EXPORT_SECRET;
 

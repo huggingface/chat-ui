@@ -638,7 +638,10 @@
 			signal: controller.signal,
 			initialDelayMs,
 			probe: async (signal) => {
-				const response = await fetch(`${base}/api/v2/conversations/${runConvId}`, { signal });
+				const response = await fetch(
+					`${base}/api/v2/conversations/${encodeURIComponent(runConvId)}`,
+					{ signal }
+				);
 				// Only the status matters, and the body can be the whole conversation.
 				void response.body?.cancel();
 				return response.status < 500;
