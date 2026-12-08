@@ -6,8 +6,8 @@
  */
 import { createHash } from "node:crypto";
 
-export const ANSWER_MODEL = "google/gemma-4-31B-it:novita";
-/** fitted on 60 LocalLLaMA/typed-decisions questions, refit with fit_answerer.py when the model changes */
+export const ANSWER_MODEL = "google/gemma-4-31B-it:parasail";
+/** fitted on 60 LocalLLaMA/typed-decisions questions, refit with fit_answerer.py when the model or its provider changes */
 export const ANSWER_TEMPERATURE = 6.39;
 export const MIN_CONFIDENCE = 0.6;
 export const BEST_JUDGMENT = "Use your best judgment.";
@@ -59,8 +59,8 @@ export type AnswerValue = string | number | boolean | string[];
 export interface FieldAnswer {
 	name: string;
 	value: AnswerValue;
-	/** model when the answer model chose it, fallback when the recommended or default value stood in */
-	source: "model" | "fallback";
+	/** model when the answer model chose it, fallback when the recommended or default value stood in, auto when the runner approved a review's publish card */
+	source: "model" | "fallback" | "auto";
 	reason?: "low confidence" | "call failed" | "invalid reply" | "one option" | "too many options";
 	model?: string;
 	/** the provider that served the call, from x-inference-provider */
