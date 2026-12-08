@@ -429,7 +429,10 @@ type HeaderRecord = Headers;
 
 const bearerWhoami = z.object({
 	id: z.string().min(1),
-	auth: z.object({ type: z.string() }),
+	auth: z.object({
+		type: z.string(),
+		accessToken: z.object({ role: z.string() }).optional(),
+	}),
 });
 
 export async function getCoupledCookieHash(cookie: CookieRecord): Promise<string | undefined> {
@@ -535,8 +538,12 @@ export async function authenticateRequest(
 			}
 
 			const whoami = bearerWhoami.safeParse(await response.json());
-			// oauth and app tokens are limited to the scopes a user granted, only personal tokens open a session
-			if (!whoami.success || whoami.data.auth.type !== "access_token") {
+			// a session is full account access: oauth, app, read and fine-grained tokens were all granted less
+			if (
+				!whoami.success ||
+				whoami.data.auth.type !== "access_token" ||
+				whoami.data.auth.accessToken?.role !== "write"
+			) {
 				throw new Error("Unauthorized");
 			}
 
