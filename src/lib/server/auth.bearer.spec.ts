@@ -32,9 +32,12 @@ describe("authenticateRequest with a Bearer token", () => {
 		vi.unstubAllGlobals();
 	});
 
-	it("signs in the owner of a personal access token", async () => {
+	it("signs in the owner of a write access token", async () => {
 		const { user } = await createTestUser();
-		stubWhoami({ id: user.hfUserId, auth: { type: "access_token" } });
+		stubWhoami({
+			id: user.hfUserId,
+			auth: { type: "access_token", accessToken: { role: "write" } },
+		});
 
 		const auth = await authenticateRequest(bearer("hf_pat"), noCookies, url, true);
 
@@ -45,6 +48,12 @@ describe("authenticateRequest with a Bearer token", () => {
 	it.each([
 		["an OAuth token", { auth: { type: "oauth" } }],
 		["an app token", { auth: { type: "app_token" } }],
+		["a read token", { auth: { type: "access_token", accessToken: { role: "read" } } }],
+		[
+			"a fine-grained token",
+			{ auth: { type: "access_token", accessToken: { role: "fineGrained" } } },
+		],
+		["a personal token without a role", { auth: { type: "access_token" } }],
 		["a whoami without auth info", {}],
 	])("refuses %s and does not cache it", async (_, extra) => {
 		const { user } = await createTestUser();
