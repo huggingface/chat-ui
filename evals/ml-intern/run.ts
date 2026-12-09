@@ -37,14 +37,16 @@ import {
 	type RepoInfo,
 	type RunNames,
 } from "./outcome.ts";
+import { routerComplete, userBrief } from "./answerer.ts";
 import {
-	answerElicitation,
-	routerComplete,
-	userBrief,
-	type AnswerValue,
-	type ElicitationField,
-	type FieldAnswer,
-} from "./answerer.ts";
+	APPROVE_REVIEW_BODY,
+	describeAnswer,
+	simulatedUser,
+	type Answer,
+	type ReviewAnswer,
+	type ReviewSubmitted,
+	type Update,
+} from "./simulatedUser.ts";
 import {
 	SCENARIOS,
 	type ArtifactKind,
@@ -75,25 +77,11 @@ const SKIPPED_PROD_ENV =
 
 // ── Types for what the app streams (subset of src/lib/types/MessageUpdate.ts) ──
 
-// Loose on purpose: the runner reads a handful of fields and records the rest verbatim.
-type Update = { type: string; subtype?: string; [key: string]: unknown };
-
 interface TimedUpdate {
 	/** ms since the prompt was sent. */
 	t: number;
 	messageId: string;
 	update: Update;
-}
-
-interface Answer {
-	elicitationId: string;
-	toolUuid?: string;
-	t: number;
-	questions: Array<{ question: string; options: string[] }>;
-	content: Record<string, AnswerValue>;
-	/** how each field was answered, in field order */
-	fields: FieldAnswer[];
-	declined?: boolean;
 }
 
 interface Reservation {
@@ -357,6 +345,35 @@ export class AppClient {
 		}
 	}
 
+	async submitReview(convId: string, reviewId: string): Promise<ReviewSubmitted> {
+		const res = await fetch(
+			`${APP_URL}/api/v2/conversations/${convId}/reviews/${reviewId}/submit`,
+			{
+				method: "POST",
+				headers: this.headers({ "content-type": "application/json", accept: "application/json" }),
+				body: JSON.stringify(APPROVE_REVIEW_BODY),
+			}
+		);
+		const body = (await res.json().catch(() => null)) as {
+			files?: unknown[];
+			delivery?: string;
+			message?: string;
+		} | null;
+		if (!res.ok) return { ok: false, error: `HTTP ${res.status}: ${body?.message ?? ""}`.trim() };
+		return { ok: true, files: body?.files, delivery: body?.delivery };
+	}
+
+	/** whether the turn came to wait on the user within the timeout */
+	async parked(convId: string, timeoutMs = 30_000): Promise<boolean> {
+		const until = Date.now() + timeoutMs;
+		while (Date.now() < until) {
+			const conv = await this.getConversation(convId).catch(() => undefined);
+			if (conv?.turnState?.status === "awaiting_input") return true;
+			await sleep(250);
+		}
+		return false;
+	}
+
 	async stop(convId: string) {
 		await fetch(`${APP_URL}/conversation/${convId}/stop-generating`, {
 			method: "POST",
@@ -438,16 +455,6 @@ function parseFrame(raw: string): { event?: string; data?: string; id?: number }
 		else if (field === "data") frame.data = frame.data ? `${frame.data}\n${value}` : value;
 	}
 	return frame;
-}
-
-/** the value with the confidence of the answer model or why it fell back */
-function describeAnswer(f: FieldAnswer): string {
-	const value = JSON.stringify(f.value);
-	if (f.source === "model") {
-		return f.confidence === undefined ? value : `${value} (p ${f.confidence.toFixed(2)})`;
-	}
-	const p = f.confidence === undefined ? "" : ` p ${f.confidence.toFixed(2)}`;
-	return `${value} (fallback, ${f.reason}${p})`;
 }
 
 // ── Grading ───────────────────────────────────────────────────────────────────
@@ -587,6 +594,7 @@ function buildTrace(
 	nudges: Array<{ t: number; text: string }>,
 	updates: TimedUpdate[],
 	answers: Answer[],
+	reviews: ReviewAnswer[],
 	startedAt: number
 ) {
 	const messages: Array<Record<string, unknown>> = [{ role: "user", content: prompt }];
@@ -613,6 +621,7 @@ function buildTrace(
 	const events = [
 		...updates.map((u) => ({ t: u.t, kind: "update" as const, u })),
 		...answers.map((a) => ({ t: a.t, kind: "answer" as const, a })),
+		...reviews.map((r) => ({ t: r.t, kind: "review" as const, r })),
 		...nudges.map((n) => ({ t: n.t, kind: "nudge" as const, n })),
 	].sort((x, y) => x.t - y.t);
 
@@ -623,7 +632,20 @@ function buildTrace(
 				const f = event.a.fields[i];
 				return `${q.question} → ${f ? describeAnswer(f) : "declined"}`;
 			});
-			messages.push({ role: "user", content: `[answered ask_user_question]\n${lines.join("\n")}` });
+			const what = event.a.reviewId ? "the publish card" : "ask_user_question";
+			messages.push({ role: "user", content: `[answered ${what}]\n${lines.join("\n")}` });
+			continue;
+		}
+		if (event.kind === "review") {
+			flush();
+			const { r } = event;
+			messages.push({
+				role: "user",
+				content:
+					r.action === "approved"
+						? `[approved review "${r.title}" as it is, ${r.records} records, auto]`
+						: `[could not approve review "${r.title}": ${r.error}]`,
+			});
 			continue;
 		}
 		if (event.kind === "nudge") {
@@ -821,9 +843,20 @@ export async function runScenario(
 	const startedAt = Date.now();
 	const deadline = startedAt + scenario.timeoutMinutes * 60_000;
 	const updates: TimedUpdate[] = [];
-	const answers: Answer[] = [];
 	const nudges: Array<{ t: number; text: string }> = [];
-	const answered = new Set<string>();
+	const user = simulatedUser({
+		brief: userBrief(prompt, scenario.user),
+		complete,
+		client: {
+			answer: (elicitationId, content, action) =>
+				client.answer(conv.id, elicitationId, content, action),
+			submitReview: (reviewId) => client.submitReview(conv.id, reviewId),
+			parked: () => client.parked(conv.id),
+		},
+		elapsed: () => Date.now() - startedAt,
+		log: (line) => log(`  ${label} ${line}`),
+	});
+	const { answers, reviews } = user;
 	const watcher = watchArtifacts(scenario, names, startedAt, updates);
 
 	let parentId = conv.rootMessageId;
@@ -836,39 +869,7 @@ export async function runScenario(
 			if (update.type === "tool" && update.subtype === "call") {
 				log(`  ${label} tool: ${(update.call as { name: string }).name}`);
 			}
-			if (update.type !== "elicitation" || update.subtype !== "request") return;
-			const request = update.request as { elicitationId: string; fields: ElicitationField[] };
-			if (answered.has(request.elicitationId)) return;
-			answered.add(request.elicitationId);
-			// accepting would raise the cap the checks measure against
-			const budgetOnly = request.fields.some(
-				(f) => f.kind === "select" && f.options.every((o) => o.setBudgetUsd !== undefined)
-			);
-			const fields = budgetOnly
-				? []
-				: await answerElicitation(userBrief(prompt, scenario.user), request.fields, complete);
-			const content = Object.fromEntries(fields.map((f) => [f.name, f.value]));
-			answers.push({
-				elicitationId: request.elicitationId,
-				toolUuid: update.toolUuid as string | undefined,
-				t: Date.now() - startedAt,
-				questions: request.fields.map((f) => ({
-					question: [f.title, f.description].filter(Boolean).join(": "),
-					options: f.kind === "select" ? f.options.map((o) => o.label) : [],
-				})),
-				content,
-				fields,
-				declined: budgetOnly,
-			});
-			log(
-				`  ${label} ${budgetOnly ? "declined a budget question" : `answered: ${fields.map(describeAnswer).join(", ")}`}`
-			);
-			await client.answer(
-				conv.id,
-				request.elicitationId,
-				content,
-				budgetOnly ? "decline" : "accept"
-			);
+			await user.onUpdate(update);
 		});
 		if (turnStatus === "timeout") await client.stop(conv.id);
 
@@ -949,6 +950,7 @@ export async function runScenario(
 		startedAt,
 		outcome,
 		answers,
+		reviews,
 		nudges,
 		leftRunning,
 		budget: snapshot.mlBudget,
@@ -969,7 +971,14 @@ function grade(run: RunRecord, scenario: Scenario, metrics: ConversationMetrics 
 		...scenario.checks(outcome),
 	];
 	const passed = checks.every((c) => c.pass);
-	const trace = buildTrace(run.prompt, run.nudges, run.updates, run.answers, run.startedAt);
+	const trace = buildTrace(
+		run.prompt,
+		run.nudges,
+		run.updates,
+		run.answers,
+		run.reviews,
+		run.startedAt
+	);
 	trace.spans.unshift({
 		id: "turn",
 		name: `${run.name}#${run.repeat}`,
@@ -1014,8 +1023,9 @@ function summaryMarkdown(runs: Array<GradedRun | CrashedRun>, tracesUrl?: string
 	if (fields.length) {
 		const fellBack = fields.filter((f) => f.source === "fallback");
 		const reasons = [...new Set(fellBack.map((f) => f.reason))].join(", ");
+		const auto = fields.filter((f) => f.source === "auto").length;
 		lines.push(
-			`User answers: ${fields.length}, ${fellBack.length} fell back${reasons ? ` (${reasons})` : ""}.`,
+			`User answers: ${fields.length}, ${fellBack.length} fell back${reasons ? ` (${reasons})` : ""}${auto ? `, ${auto} auto-approved` : ""}.`,
 			""
 		);
 	}
