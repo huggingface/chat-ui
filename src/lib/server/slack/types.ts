@@ -38,6 +38,8 @@ export interface SlackThread {
 	sideQuestionTs?: string[];
 	renderFailures?: number;
 	nextRenderAt?: Date;
+	/** picked from the status card, applied when the owner's next request starts */
+	pendingModel?: string;
 	conversationId: ObjectId;
 	createdAt: Date;
 	updatedAt: Date;

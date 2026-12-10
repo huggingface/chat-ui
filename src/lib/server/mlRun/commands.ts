@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { error } from "@sveltejs/kit";
 import { collections } from "$lib/server/database";
 import { models } from "$lib/server/models";
-import { resolveMlAssistantModel } from "$lib/server/mlAssistantModels";
+import { mlAssistantModelIds, resolveMlAssistantModel } from "$lib/server/mlAssistantModels";
+import { applyConversationSettings } from "$lib/server/conversationSettings";
 import { generateConversationResponse } from "$lib/server/generation/conversationRequest";
 import { loadMcpSelection } from "$lib/server/mcp/savedSelection";
 import { enqueueInput } from "$lib/server/queuedInputs/store";
@@ -83,6 +84,13 @@ export async function openRunSession(opts: {
 
 export async function discardRunSession(run: RunRef): Promise<void> {
 	await collections.conversations.deleteOne(ownerFilter(run));
+}
+
+/** a running turn finishes on the model it started with, false when the model is not offered */
+export async function setRunModel(run: RunRef, model: string): Promise<boolean> {
+	if (!mlAssistantModelIds().includes(model)) return false;
+	const result = await applyConversationSettings(ownerFilter(run), { model });
+	return result.matchedCount > 0;
 }
 
 /** for sessions created before managedBy was stored */

@@ -4,7 +4,9 @@ import { hasQueuedInputs } from "$lib/server/queuedInputs/store";
 import type { McpElicitation, PendingKind } from "$lib/types/McpElicitation";
 import type { User } from "$lib/types/User";
 import { ownerFilter, owns } from "./owner";
-import type { RunMessage, RunQuestion, RunRef, RunStatus, RunTurn } from "./types";
+import { models } from "$lib/server/models";
+import { mlAssistantModelIds } from "$lib/server/mlAssistantModels";
+import type { RunMessage, RunModel, RunQuestion, RunRef, RunStatus, RunTurn } from "./types";
 
 export function toRunQuestion(row: McpElicitation): RunQuestion {
 	return {
@@ -150,6 +152,7 @@ export async function readRunStatus(run: RunRef): Promise<RunStatus | undefined>
 			"messages.createdAt": 1,
 			mlBudget: 1,
 			plan: 1,
+			model: 1,
 		},
 	});
 	const message = conv?.messages.at(-1);
@@ -158,7 +161,21 @@ export async function readRunStatus(run: RunRef): Promise<RunStatus | undefined>
 	// the plan outlives its turn, a follow up shows none until it plans again
 	const startedAt = conv.messages.find((m) => m.id === cardMessageId)?.createdAt;
 	const plan = conv.plan && (!startedAt || conv.plan.updatedAt >= startedAt) ? conv.plan : null;
-	return { messageId: message.id, cardMessageId, budget: conv.mlBudget, plan };
+	return {
+		messageId: message.id,
+		cardMessageId,
+		budget: conv.mlBudget,
+		plan,
+		model: conv.model,
+	};
+}
+
+/** the models a run may be switched between, the first is the default */
+export function runModels(): RunModel[] {
+	return mlAssistantModelIds().map((id) => {
+		const name = models.find((m) => m.id === id)?.displayName || id;
+		return { id, label: name.split("/").pop() || name };
+	});
 }
 
 export async function supersededQuestions(run: RunRef): Promise<RunQuestion[]> {
