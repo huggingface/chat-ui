@@ -1,5 +1,5 @@
 import type { ObjectId } from "mongodb";
-import { collections } from "$lib/server/database";
+import { collections, getMlSourcesForWrite } from "$lib/server/database";
 import type { MlSource, MlSourceKind } from "$lib/types/MlSource";
 import { fileUrl, parseHfUri, repoUrl } from "./hubUri";
 
@@ -144,8 +144,9 @@ export async function recordSources(
 ): Promise<void> {
 	const merged = mergeSightings(sightings);
 	if (merged.length === 0) return;
+	const mlSources = await getMlSourcesForWrite();
 	const now = new Date();
-	await collections.mlSources.bulkWrite(
+	await mlSources.bulkWrite(
 		merged.map(({ url, group, kind, title, opened, count }) => ({
 			updateOne: {
 				filter: { conversationId, url },

@@ -59,6 +59,7 @@ import type {
 } from "./slack/types";
 
 export const CONVERSATION_STATS_COLLECTION = "conversations.stats";
+let mlSourcesIndexReady: Promise<string>;
 
 export class Database {
 	private client?: MongoClient;
@@ -450,9 +451,10 @@ export class Database {
 		mlAgentRuns
 			.createIndex({ conversationId: 1, startedAt: 1 })
 			.catch((e) => logger.error(e, "Error creating index for mlAgentRuns by conversationId"));
-		mlSources
-			.createIndex({ conversationId: 1, url: 1 }, { unique: true })
-			.catch((e) => logger.error(e, "Error creating unique index for mlSources by url"));
+		mlSourcesIndexReady = mlSources.createIndex({ conversationId: 1, url: 1 }, { unique: true });
+		void mlSourcesIndexReady.catch((e) =>
+			logger.error(e, "Error creating unique index for mlSources by url")
+		);
 		// no ttl, a review is deleted with its conversation like the files it writes
 		mlReviews
 			.createIndex({ conversationId: 1, status: 1 })
@@ -697,4 +699,11 @@ export async function getCollectionsEarly(): Promise<
 		throw new Error("Database not initialized");
 	}
 	return collections;
+}
+
+export async function getMlSourcesForWrite() {
+	const { mlSources } = await getCollectionsEarly();
+	// Concurrent upserts can both insert while their unique index is still building.
+	await mlSourcesIndexReady;
+	return mlSources;
 }
