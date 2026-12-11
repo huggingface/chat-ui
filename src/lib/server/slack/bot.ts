@@ -33,8 +33,10 @@ import {
 	answerSideQuestion,
 	backfillManagedBy,
 	canRetry,
+	confirmSlackBudget,
 	continueAnsweredAsk,
 	exportTrace,
+	findPendingAsk,
 	findQuestion,
 	findRunOwner,
 	hasPendingSteers,
@@ -51,6 +53,7 @@ import {
 	shareAnswer,
 	sharedAnswers,
 	stageChoice,
+	stageSlackBudgetConfirm,
 	steerRun,
 	supersededQuestions,
 	type RunRef,
@@ -92,10 +95,14 @@ import {
 	confirmedQuestionBlocks,
 	ANSWER_ACTION,
 	ANSWER_VIEW,
+	GRANT_BUDGET_ACTION,
 	STOP_ACTION,
 	RESUME_ACTION,
+	budgetConfirmBlocks,
 	chunks,
+	isBudgetRequest,
 	messageBlocks,
+	parseTypedBudgetReply,
 	questionModal,
 	readAnswers,
 	visibleText,
@@ -531,6 +538,66 @@ export class MlSlackBot {
 					{ $set: { watching: true, updatedAt: new Date() } }
 				);
 			});
+		this.app.action(GRANT_BUDGET_ACTION, async ({ ack, body, action }) => {
+			await ack();
+			if (!("value" in action)) return;
+			const parsed = metadata
+				.extend({ confirmId: z.string().uuid() })
+				.safeParse(parseMetadata(action.value));
+			if (!parsed.success) return;
+			const thread = await this.owned(parsed.data.threadId, body.user.id, body.team?.id);
+			if (!thread) return;
+			const result = await confirmSlackBudget(
+				this.runOf(thread),
+				parsed.data.elicitationId,
+				parsed.data.confirmId
+			);
+			if (!result.ok) {
+				await this.tell(
+					thread.teamId,
+					thread.channel,
+					body.user.id,
+					result.error ||
+						"This budget confirmation is no longer active. Please check the current question."
+				);
+				return;
+			}
+			const messageTs =
+				"message" in body && body.message && typeof body.message.ts === "string"
+					? body.message.ts
+					: undefined;
+			if (messageTs) {
+				await this.slack(thread.teamId)
+					.then(({ client }) =>
+						client.chat.update({
+							channel: thread.channel,
+							ts: messageTs,
+							text: "Compute budget confirmed.",
+							blocks: [
+								{
+									type: "section",
+									text: { type: "plain_text", text: "Compute budget confirmed." },
+								},
+							],
+							parse: "none",
+						})
+					)
+					.catch(() => {});
+			}
+			if (result.resume)
+				await enqueueInput({
+					_id: inputKey(thread.teamId, `answer:${parsed.data.elicitationId}`),
+					threadId: thread._id,
+					user: body.user.id,
+					text: "",
+					ts: thread.threadTs,
+					resumeElicitationId: parsed.data.elicitationId,
+				});
+			await collections.slackThreads.updateOne(
+				{ _id: thread._id },
+				{ $set: { watching: true, updatedAt: new Date() } }
+			);
+		});
 		this.app.action(ANSWER_ACTION, async ({ ack, body, action }) => {
 			await ack();
 			if (!("value" in action) || !("trigger_id" in body)) return;
@@ -1135,38 +1202,95 @@ export class MlSlackBot {
 					);
 					return;
 				}
-				const skipped =
-					!queueOnly &&
-					latest &&
-					busy &&
-					!input.retry &&
-					input.user === thread.owner &&
-					(await skipSlackQuestion(thread, user, latest.id, input._id));
-				if (busy && !skipped && !input.retry && input.user === thread.owner) {
-					await this.queueIntoTurn(thread, input, user);
-				} else if (busy && !skipped) {
-					await this.tell(
-						thread.teamId,
-						thread.channel,
-						input.user,
-						"ML Intern is still working or waiting for the task owner. The owner can answer its form, send a new request to skip a pending question, or stop the current run.",
-						thread.threadTs
+				const pendingAsk =
+					!queueOnly && latest && busy && !input.retry && input.user === thread.owner
+						? await findPendingAsk(this.runOf(thread), latest.id)
+						: undefined;
+				const budgetReply =
+					pendingAsk && isBudgetRequest(pendingAsk.request)
+						? parseTypedBudgetReply(input.text)
+						: undefined;
+				if (pendingAsk && budgetReply) {
+					if (budgetReply.kind === "amount" && inlineField(pendingAsk.request)) {
+						const confirmId = await stageSlackBudgetConfirm(
+							this.runOf(thread),
+							pendingAsk.elicitationId,
+							budgetReply.usd
+						);
+						if (confirmId) {
+							const { client } = await this.slack(thread.teamId);
+							await client.chat.postMessage({
+								channel: thread.channel,
+								thread_ts: thread.threadTs,
+								text: `Click to grant $${budgetReply.usd.toFixed(2)} for this session, or choose an option on the question card above.`,
+								blocks: budgetConfirmBlocks(
+									budgetReply.usd,
+									thread._id,
+									pendingAsk.elicitationId,
+									confirmId
+								),
+								parse: "none",
+								unfurl_links: false,
+								unfurl_media: false,
+							});
+						} else {
+							await this.tell(
+								thread.teamId,
+								thread.channel,
+								input.user,
+								"That budget question is no longer active. Please check the current question.",
+								thread.threadTs
+							);
+						}
+					} else {
+						await this.tell(
+							thread.teamId,
+							thread.channel,
+							input.user,
+							budgetReply.kind === "invalid"
+								? "Typed amounts in Slack do not change the compute budget, and a budget must be between $0.01 and $10,000.00. Please use the buttons on the question card above."
+								: "Typed amounts in Slack do not change the compute budget. Please use the buttons on the question card above.",
+							thread.threadTs
+						);
+					}
+					await collections.slackThreads.updateOne(
+						{ _id: thread._id },
+						{ $max: { contextThroughTs: input.ts } }
 					);
 				} else {
-					if (skipped) await this.render(thread);
-					const context = input.retry ? undefined : await this.context(thread, input);
-					await runSlackTurn(
-						thread,
-						user,
-						{ ...context, retry: input.retry },
-						locals,
-						noteMcpUnavailable
-					);
-					if (!input.retry)
-						await collections.slackThreads.updateOne(
-							{ _id: thread._id },
-							{ $max: { contextThroughTs: input.ts } }
+					const skipped =
+						!queueOnly &&
+						latest &&
+						busy &&
+						!input.retry &&
+						input.user === thread.owner &&
+						(await skipSlackQuestion(thread, user, latest.id, input._id));
+					if (busy && !skipped && !input.retry && input.user === thread.owner) {
+						await this.queueIntoTurn(thread, input, user);
+					} else if (busy && !skipped) {
+						await this.tell(
+							thread.teamId,
+							thread.channel,
+							input.user,
+							"ML Intern is still working or waiting for the task owner. The owner can answer its form, send a new request to skip a pending question, or stop the current run.",
+							thread.threadTs
 						);
+					} else {
+						if (skipped) await this.render(thread);
+						const context = input.retry ? undefined : await this.context(thread, input);
+						await runSlackTurn(
+							thread,
+							user,
+							{ ...context, retry: input.retry },
+							locals,
+							noteMcpUnavailable
+						);
+						if (!input.retry)
+							await collections.slackThreads.updateOne(
+								{ _id: thread._id },
+								{ $max: { contextThroughTs: input.ts } }
+							);
+					}
 				}
 			}
 			await collections.slackInputs.updateOne(

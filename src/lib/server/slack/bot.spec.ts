@@ -15,6 +15,7 @@ import { MessageUpdateStatus, MessageUpdateType } from "$lib/types/MessageUpdate
 import {
 	ANSWER_ACTION,
 	ANSWER_VIEW,
+	GRANT_BUDGET_ACTION,
 	RESUME_ACTION,
 	STOP_ACTION,
 	PICK_ACTION,
@@ -818,6 +819,123 @@ describe("Slack transport authorization", () => {
 		expect(skipSlackQuestion).toHaveBeenCalledTimes(1);
 		expect(mocks.run).toHaveBeenCalledTimes(1);
 		expect(mocks.run.mock.lastCall?.[2].text).toContain("Move on");
+	});
+
+	it("offers a server-backed confirm button when the owner types a budget amount in reply to a pending budget question", async () => {
+		const { user, locals } = await createTestUser();
+		const bot = new MlSlackBot(settings, user);
+		await bot.receive(
+			{ channel: "C123", user: "OWNER", text: "Start", ts: "100.0" },
+			"T123",
+			"start"
+		);
+		await collections.slackInputs.updateMany({}, { $set: { status: "done" } });
+		const thread = await collections.slackThreads.findOne({});
+		if (!thread) throw Error("No thread");
+		const messageId = crypto.randomUUID();
+		await createTestConversation(locals, {
+			_id: thread.conversationId,
+			mlAssistant: true,
+			mlBudget: { totalMicroUsd: 0, spentMicroUsd: 0, reservations: [] },
+			messages: [{ id: messageId, from: "assistant", content: "Budget?" }],
+		});
+		await collections.turnStates.insertOne({
+			_id: new ObjectId(),
+			conversationId: thread.conversationId,
+			messageId,
+			producerId: crypto.randomUUID(),
+			status: "awaiting_input",
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		});
+		const elicitationId = crypto.randomUUID();
+		await collections.mcpElicitations.insertOne({
+			_id: new ObjectId(),
+			conversationId: thread.conversationId,
+			elicitationId,
+			status: "pending",
+			createdAt: new Date(),
+			updatedAt: new Date(),
+			pending: { kind: "ask", messageId, toolCallId: "c1", toolUuid: "u1" },
+			request: {
+				elicitationId,
+				server: "",
+				source: "assistant",
+				mode: "form",
+				message: "Budget?",
+				fields: [
+					{
+						kind: "select",
+						name: "q1",
+						required: true,
+						multiple: false,
+						allowOther: true,
+						options: [
+							{ value: "Set budget to $5.00", label: "Set budget to $5.00", setBudgetUsd: 5 },
+						],
+					},
+				],
+			},
+		});
+
+		await bot.receive(
+			{ channel: "C123", user: "OWNER", text: "$0", ts: "101.0", thread_ts: "100.0" },
+			"T123",
+			"zero-budget"
+		);
+		await bot["dispatch"](thread);
+		expect(skipSlackQuestion).not.toHaveBeenCalled();
+		expect(mocks.run).not.toHaveBeenCalled();
+		expect(mocks.ephemeral.mock.lastCall?.[0].text).toContain("use the buttons");
+
+		await bot.receive(
+			{ channel: "C123", user: "OWNER", text: "$10", ts: "102.0", thread_ts: "100.0" },
+			"T123",
+			"ten-budget"
+		);
+		await bot["dispatch"](thread);
+		expect(skipSlackQuestion).not.toHaveBeenCalled();
+		expect(mocks.run).not.toHaveBeenCalled();
+		const prompt = mocks.post.mock.lastCall?.[0];
+		expect(JSON.stringify(prompt?.blocks)).toContain("Grant $10.00?");
+
+		const updatedDoc = await collections.mcpElicitations.findOne({ elicitationId });
+		const confirmId = updatedDoc?.slackBudgetConfirm?.id;
+		expect(confirmId).toBeDefined();
+		expect(updatedDoc?.slackBudgetConfirm?.usd).toBe(10);
+
+		const handler = mocks.handlers.get(GRANT_BUDGET_ACTION);
+		if (!handler) throw Error("Missing grant budget handler");
+		const action = {
+			value: JSON.stringify({
+				threadId: thread._id,
+				elicitationId,
+				confirmId,
+				usd: 999,
+			}),
+		};
+		await handler({ ack: vi.fn(), body: { user: { id: "OTHER" }, team: { id: "T123" } }, action });
+		expect(
+			(await collections.conversations.findOne({ _id: thread.conversationId }))?.mlBudget
+				?.totalMicroUsd
+		).toBe(0);
+
+		await handler({
+			ack: vi.fn(),
+			body: { user: { id: "OWNER" }, team: { id: "T123" }, message: { ts: "102.5" } },
+			action,
+		});
+		expect(
+			(await collections.conversations.findOne({ _id: thread.conversationId }))?.mlBudget
+				?.totalMicroUsd
+		).toBe(10_000_000);
+		expect((await collections.mcpElicitations.findOne({ elicitationId }))?.status).toBe("resolved");
+		expect((await collections.mcpElicitations.findOne({ elicitationId }))?.content).toEqual({
+			q1: "Set budget to $10.00",
+		});
+		expect(mocks.update).toHaveBeenCalledWith(
+			expect.objectContaining({ ts: "102.5", text: "Compute budget confirmed." })
+		);
 	});
 
 	it("queues the owner's message into a running turn and still refuses everyone else", async () => {
