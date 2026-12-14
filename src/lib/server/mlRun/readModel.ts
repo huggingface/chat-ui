@@ -153,6 +153,7 @@ export async function readRunStatus(run: RunRef): Promise<RunStatus | undefined>
 			mlBudget: 1,
 			plan: 1,
 			model: 1,
+			pendingModel: 1,
 		},
 	});
 	const message = conv?.messages.at(-1);
@@ -167,6 +168,7 @@ export async function readRunStatus(run: RunRef): Promise<RunStatus | undefined>
 		budget: conv.mlBudget,
 		plan,
 		model: conv.model,
+		...(conv.pendingModel ? { pendingModel: conv.pendingModel } : {}),
 	};
 }
 
