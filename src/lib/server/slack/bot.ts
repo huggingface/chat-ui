@@ -48,6 +48,8 @@ import {
 	releaseChoices,
 	reserveSideQuestionQuota,
 	runExists,
+	runModels,
+	pickRunModel,
 	shareAnswer,
 	sharedAnswers,
 	stageChoice,
@@ -94,6 +96,8 @@ import {
 	ANSWER_VIEW,
 	STOP_ACTION,
 	RESUME_ACTION,
+	MODEL_ACTION,
+	modelSelect,
 	chunks,
 	messageBlocks,
 	questionModal,
@@ -654,6 +658,49 @@ export class MlSlackBot {
 				expectedMessageId: messageId,
 				expectedGenerationId: generationId,
 			});
+		});
+		this.app.action(MODEL_ACTION, async ({ ack, body, action }) => {
+			await ack();
+			if (body.type !== "block_actions" || action.type !== "static_select") return;
+			const threadTs = body.message?.thread_ts;
+			const channel = body.channel?.id;
+			if (!channel || typeof threadTs !== "string") return;
+			const found = await collections.slackThreads.findOne({ channel, threadTs });
+			if (!found) return;
+			if (found.owner !== body.user.id) {
+				// Slack keeps showing their selection on their own client, so say it was not applied.
+				await this.tell(
+					found.teamId,
+					found.channel,
+					body.user.id,
+					"Only the person who started this thread can change its model.",
+					found.threadTs
+				).catch(() => {});
+				return;
+			}
+			const thread = await this.owned(found._id, body.user.id, body.team?.id, false);
+			if (!thread) return;
+			const run = this.runOf(thread);
+			const model = runModels().find((m) => m.id === action.selected_option.value);
+			const picked = !!model && (await pickRunModel(run, model.id));
+			if (picked) {
+				await collections.slackThreads.updateOne({ _id: thread._id }, { $set: { watching: true } });
+				await this.render(thread).catch(() =>
+					logger.warn("[slack] Immediate model update failed; polling will retry.")
+				);
+			}
+			const pending = picked && (await readRunStatus(run))?.pendingModel === model.id;
+			await this.tell(
+				thread.teamId,
+				thread.channel,
+				body.user.id,
+				!picked
+					? "That model is no longer available. Pick another one."
+					: pending
+						? `ML Intern will use ${model.label} for your next request in this thread (a new message or Retry). A task that is already running finishes on the model it started with, including messages queued into it.`
+						: `ML Intern stays on ${model.label}.`,
+				thread.threadTs
+			);
 		});
 		this.app.action("ml_intern_trace", async ({ ack, body, action }) => {
 			await ack();
@@ -1255,13 +1302,16 @@ export class MlSlackBot {
 			);
 			return;
 		}
+		const picked = (await readRunStatus(this.runOf(thread)))?.pendingModel;
+		const next = picked && runModels().find((m) => m.id === picked);
 		await this.tell(
 			thread.teamId,
 			thread.channel,
 			input.user,
-			files.length > 0
+			(files.length > 0
 				? "Queued: ML Intern will read this at its next step. Attachments are not passed to a running task; send them again once it finishes."
-				: "Queued: ML Intern will read this at its next step.",
+				: "Queued: ML Intern will read this at its next step.") +
+				(next ? ` The switch to ${next.label} happens once the current task finishes.` : ""),
 			thread.threadTs
 		);
 	}
@@ -1573,6 +1623,8 @@ export class MlSlackBot {
 		if (!run) return;
 		const { budget, plan } = run;
 		const _id = `${thread._id}:status:${run.cardMessageId}`;
+		const available = runModels();
+		const nextModel = available.find((m) => m.id === run.pendingModel && m.id !== run.model);
 		const delivery = await collections.slackDeliveries.findOne({ _id });
 		const steps = plan?.steps
 			.map((s, i) => {
@@ -1582,13 +1634,15 @@ export class MlSlackBot {
 				return `${i + 1}. ${s.status === "in_progress" && working ? `**${step}**` : s.status === "skipped" ? `~~${step}~~` : step}`;
 			})
 			.join("\n");
-		const text = `${status}${steps ? `\n\n${steps}\n\n` : "\n"}💻 Jobs ${formatMicroUsd(budget?.spentMicroUsd ?? 0)} spent · ${formatMicroUsd(budget ? reservedMicroUsd(budget) : 0)} reserved · ${formatMicroUsd(budget?.totalMicroUsd ?? 0)} budget`;
+		const text = `${status}${steps ? `\n\n${steps}\n\n` : "\n"}${nextModel ? `🔀 Next request: ${nextModel.label}\n` : ""}💻 Jobs ${formatMicroUsd(budget?.spentMicroUsd ?? 0)} spent · ${formatMicroUsd(budget ? reservedMicroUsd(budget) : 0)} reserved · ${formatMicroUsd(budget?.totalMicroUsd ?? 0)} budget`;
 		const viewUrl = chatLink(thread) ?? viewerLink(thread.conversationId.toHexString());
 		const ownerName = viewUrl && thread.hfUserId ? await ownerUsername(thread.hfUserId) : undefined;
 		const buttons = [
 			...messageBlocks("", actions).flatMap((block) =>
 				block.type === "actions" ? block.elements : []
 			),
+			// a working turn shows the model it runs on, the pick is in the text above
+			...modelSelect(available, working ? run.model : (nextModel?.id ?? run.model)),
 			...(viewUrl
 				? [
 						{

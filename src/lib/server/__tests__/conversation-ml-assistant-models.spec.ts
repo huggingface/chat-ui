@@ -105,11 +105,16 @@ describe.sequential("ML Intern conversations run on the fixed model set", () => 
 		await expect(patch("omni")).rejects.toMatchObject({ status: 400 });
 		expect((await collections.conversations.findOne({ _id: conv._id }))?.model).toBe(conv.model);
 
+		// a pick waiting for the next turn must not undo a later explicit switch
+		await collections.conversations.updateOne(
+			{ _id: conv._id },
+			{ $set: { pendingModel: "zai-org/GLM-5.3-Flash" } }
+		);
 		const ok = await patch("moonshotai/Kimi-K3");
 		expect(ok.status).toBe(200);
-		expect((await collections.conversations.findOne({ _id: conv._id }))?.model).toBe(
-			"moonshotai/Kimi-K3"
-		);
+		const switched = await collections.conversations.findOne({ _id: conv._id });
+		expect(switched?.model).toBe("moonshotai/Kimi-K3");
+		expect(switched?.pendingModel).toBeUndefined();
 	});
 
 	it("guards the v2 endpoint the same way", async () => {
@@ -129,11 +134,16 @@ describe.sequential("ML Intern conversations run on the fixed model set", () => 
 		await expect(patch("omni")).rejects.toMatchObject({ status: 400 });
 		expect((await collections.conversations.findOne({ _id: conv._id }))?.model).toBe(conv.model);
 
+		// a pick waiting for the next turn must not undo a later explicit switch
+		await collections.conversations.updateOne(
+			{ _id: conv._id },
+			{ $set: { pendingModel: "zai-org/GLM-5.3-Flash" } }
+		);
 		const ok = await patch("moonshotai/Kimi-K3");
 		expect(ok.status).toBe(200);
-		expect((await collections.conversations.findOne({ _id: conv._id }))?.model).toBe(
-			"moonshotai/Kimi-K3"
-		);
+		const switched = await collections.conversations.findOne({ _id: conv._id });
+		expect(switched?.model).toBe("moonshotai/Kimi-K3");
+		expect(switched?.pendingModel).toBeUndefined();
 	});
 
 	it("lets an ordinary conversation switch to any model", async () => {

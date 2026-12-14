@@ -173,9 +173,9 @@ export async function generateConversationResponse({
 	}
 
 	// fetch the model
-	const model = models.find((m) => m.id === conv.model);
+	const storedModel = models.find((m) => m.id === conv.model);
 
-	if (!model) {
+	if (!storedModel) {
 		error(410, "Model not available anymore");
 	}
 
@@ -336,6 +336,19 @@ export async function generateConversationResponse({
 		if (!claim) error(409, TURN_BUSY_MESSAGE);
 		releaseTurnStart = claim.release;
 	}
+
+	// Under the turn start claim, so the switch never lands on a turn that is running. An answered
+	// question continues the task that asked it, on the model that task started with.
+	if (conv.pendingModel && !resumeElicitationId) {
+		try {
+			const { applyPendingModel } = await import("$lib/server/conversationSettings");
+			await applyPendingModel(conv);
+		} catch (err) {
+			await releaseTurnStart?.();
+			throw err;
+		}
+	}
+	const model = models.find((m) => m.id === conv.model) ?? storedModel;
 
 	// Asks exist only in ML Assistant conversations, so nothing else pays for the lookup.
 	if (!resumeElicitationId && isMlAssistantConversation(conv)) {

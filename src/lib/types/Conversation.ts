@@ -19,6 +19,8 @@ export interface Conversation extends Timestamps {
 	userId?: User["_id"];
 
 	model: string;
+	/** picked while a turn may be busy, becomes `model` when the next turn starts */
+	pendingModel?: string;
 
 	title: string;
 	rootMessageId?: Message["id"];
