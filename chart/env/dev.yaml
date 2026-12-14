@@ -91,8 +91,11 @@ envVars:
   #   (deepinfra 4/4 and 4/5; fireworks-ai 1/4 @795k).
   # - DeepSeek-V4-Pro-0813 is still out: together passed 5/5 at 911k on 2026-09-02
   #   but has not been re-probed since billing came back.
+  # - DeepSeek-V4.1-Flash-1214 on cloudflare (2026-12-14): 1/1 @301k, 4/4 @795k,
+  #   5/5 @956k (crusoe 3/4 and 5/5; relace 3/4 and 4/5; inferact-vllm has no
+  #   tool support, so it was not probed).
   ML_ASSISTANT_MODELS: >
-    [{"id": "zai-org/GLM-5.3-Flash", "provider": "deepinfra"}, {"id": "moonshotai/Kimi-K3", "provider": "baseten"}, {"id": "moonshotai/Kimi-K3.1-Pro", "provider": "together"}, {"id": "zai-org/GLM-5.3", "provider": "fireworks-ai"}, {"id": "deepseek-ai/DeepSeek-V4-Flash-0731", "provider": "digitalocean"}, {"id": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "provider": "together"}]
+    [{"id": "zai-org/GLM-5.3-Flash", "provider": "deepinfra"}, {"id": "moonshotai/Kimi-K3", "provider": "baseten"}, {"id": "moonshotai/Kimi-K3.1-Pro", "provider": "together"}, {"id": "zai-org/GLM-5.3", "provider": "fireworks-ai"}, {"id": "deepseek-ai/DeepSeek-V4-Flash-0731", "provider": "digitalocean"}, {"id": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "provider": "together"}, {"id": "deepseek-ai/DeepSeek-V4.1-Flash-1214", "provider": "cloudflare"}]
   MCP_SERVERS: >
     [{"name": "Web Search (Exa)", "url": "https://mcp.exa.ai/mcp?tools=web_search_exa,get_code_context_exa,crawling_exa"}, {"name": "Hugging Face", "url": "https://hf.co/mcp?login"}]
   MCP_TOOL_TIMEOUT_MS: "120000"
@@ -102,6 +105,7 @@ envVars:
   MODELS: >
     [
       { "id": "omni", "supportsArtifacts": true },
+      { "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214", "description": "Upgraded V4.1-Flash with parallel tool calling for faster long-horizon agentic coding.", "parameters": { "max_tokens": 49152 }, "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "Qwen/Qwen4-35B-A3B", "description": "Hybrid-attention Qwen4 MoE with 3B active, vision, and 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "zai-org/GLM-5", "description": "Flagship 744B MoE for agentic reasoning, coding, and creative writing.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "Amazon-FMR/Ergo", "description": "Amazon's 1.1T MoE with 55B active for agentic coding and 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
