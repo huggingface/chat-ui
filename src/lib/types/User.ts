@@ -14,5 +14,5 @@ export interface User extends Timestamps {
 	isAdmin?: boolean;
 	isEarlyAccess?: boolean;
 	/** set by an out of credits 402, cleared by the next completed turn */
-	outOfCreditsAt?: Date;
+	outOfCredits?: { at: Date; billingOrganization?: string };
 }

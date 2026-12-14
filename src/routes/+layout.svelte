@@ -161,7 +161,8 @@
 		// subscriber resolves immediately without any added network latency.
 		initWithServers(data.mcpBaseServers ?? []);
 
-		if (publicConfig.isHuggingChat && data.user?.outOfCredits) outOfCredits.set(true);
+		if (publicConfig.isHuggingChat && data.user?.outOfCredits)
+			outOfCredits.set(data.user.outOfCredits);
 
 		if (publicConfig.isHuggingChat && data.user?.username) {
 			fetch(`https://huggingface.co/api/users/${data.user.username}/overview`)

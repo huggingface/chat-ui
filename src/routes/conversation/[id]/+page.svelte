@@ -74,7 +74,7 @@
 	function showPaymentError(update: { statusCode?: number; errorCode?: string }): boolean {
 		if (update.statusCode !== 402) return false;
 		if (isOutOfCredits(update.statusCode, update.errorCode)) {
-			$outOfCredits = true;
+			$outOfCredits = { billingOrganization: $settings.billingOrganization };
 			outOfCreditsModel = failedModel();
 			showOutOfCreditsModal = true;
 		} else {
@@ -448,7 +448,7 @@
 				isAborted: () => $isAborted,
 				onAbort: () => messageUpdatesAbortController.abort(),
 				onStreamStart: () => {
-					$outOfCredits = false;
+					$outOfCredits = null;
 					if (pending) streamStart();
 					pending = false;
 					resuming = false;
@@ -582,7 +582,9 @@
 				maxUpdateTime: updateDebouncer.maxUpdateTime,
 				isAborted: () => controller.signal.aborted,
 				onAbort: () => controller.abort(),
-				onStreamStart: () => {},
+				onStreamStart: () => {
+					$outOfCredits = null;
+				},
 				onTitle: (title) => convsStore.update(runConvId, { title }),
 				onPlan: (update) => {
 					if (ML_ASSISTANT_MODE)

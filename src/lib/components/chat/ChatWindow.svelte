@@ -41,6 +41,7 @@
 	import ResumeBtn from "../ResumeBtn.svelte";
 	import OutOfCreditsNotice from "./OutOfCreditsNotice.svelte";
 	import { outOfCredits } from "$lib/stores/outOfCredits";
+	import { outOfCreditsApplies } from "$lib/utils/outOfCredits";
 	import {
 		buildResumeMessage,
 		canResumeAfterFailure,
@@ -588,6 +589,9 @@
 	});
 
 	const settings = useSettingsStore();
+	let showOutOfCredits = $derived(
+		publicConfig.isHuggingChat && outOfCreditsApplies($outOfCredits, $settings.billingOrganization)
+	);
 	let hideRouterExamples = $derived($settings.hidePromptExamples?.[currentModel.id] ?? false);
 
 	// Respect per‑model multimodal toggle from settings (force enable)
@@ -1403,7 +1407,7 @@
 							/>
 						{/if}
 					</div>
-					{#if $outOfCredits && publicConfig.isHuggingChat && !shared && !isReadOnly && !loading}
+					{#if showOutOfCredits && !shared && !isReadOnly && !loading}
 						<div class="mb-3 flex w-full justify-center">
 							<OutOfCreditsNotice />
 						</div>
@@ -1481,7 +1485,7 @@
 								>
 									{#if lastIsError}
 										<ChatInput
-											value={$outOfCredits && publicConfig.isHuggingChat
+											value={showOutOfCredits
 												? "Out of credits. Add credits, then press Retry."
 												: "Sorry, something went wrong. Please try again."}
 											disabled={true}

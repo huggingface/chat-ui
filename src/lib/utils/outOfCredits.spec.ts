@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { ADD_CREDITS_URL, UPGRADE_PRO_URL, outOfCreditsCopy } from "./outOfCredits";
+import {
+	ADD_CREDITS_URL,
+	UPGRADE_PRO_URL,
+	outOfCreditsApplies,
+	outOfCreditsCopy,
+} from "./outOfCredits";
 import { isOutOfCredits } from "./paymentErrors";
 
 const settingsHref = "/chat/settings/application";
@@ -45,5 +50,23 @@ describe("isOutOfCredits", () => {
 		[undefined, undefined, false],
 	])("status %s code %s → %s", (status, code, expected) => {
 		expect(isOutOfCredits(status, code)).toBe(expected);
+	});
+});
+
+describe("outOfCreditsApplies", () => {
+	it("holds while the same payer is billed", () => {
+		expect(outOfCreditsApplies({}, undefined)).toBe(true);
+		expect(outOfCreditsApplies({}, "")).toBe(true);
+		expect(outOfCreditsApplies({ billingOrganization: "acme" }, "acme")).toBe(true);
+	});
+
+	it("lapses once the user switches who pays", () => {
+		expect(outOfCreditsApplies({ billingOrganization: "acme" }, undefined)).toBe(false);
+		expect(outOfCreditsApplies({ billingOrganization: "acme" }, "other")).toBe(false);
+		expect(outOfCreditsApplies({}, "acme")).toBe(false);
+	});
+
+	it("is false with no flag", () => {
+		expect(outOfCreditsApplies(null, undefined)).toBe(false);
 	});
 });

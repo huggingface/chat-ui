@@ -847,7 +847,7 @@ export async function generateConversationResponse({
 					});
 					logger.error(err, "Error in conversation stream");
 					if (locals.user && isOutOfCredits(statusCode, errorCode)) {
-						await markOutOfCredits(locals.user._id);
+						await markOutOfCredits(locals.user._id, locals.billingOrganization);
 					}
 				}
 			} finally {

@@ -19,10 +19,12 @@ describe("out-of-credits flag", () => {
 			updatedAt: new Date(),
 		});
 
-		await markOutOfCredits(_id);
-		expect((await collections.users.findOne({ _id }))?.outOfCreditsAt).toBeInstanceOf(Date);
+		await markOutOfCredits(_id, "acme");
+		const flag = (await collections.users.findOne({ _id }))?.outOfCredits;
+		expect(flag?.at).toBeInstanceOf(Date);
+		expect(flag?.billingOrganization).toBe("acme");
 
 		await clearOutOfCredits(_id);
-		expect(await collections.users.findOne({ _id })).not.toHaveProperty("outOfCreditsAt");
+		expect(await collections.users.findOne({ _id })).not.toHaveProperty("outOfCredits");
 	});
 });

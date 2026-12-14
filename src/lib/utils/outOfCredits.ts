@@ -10,6 +10,21 @@ export interface CreditsAction {
 	hint?: string;
 }
 
+/** names the payer that ran out, no organization means the user */
+export interface OutOfCreditsFlag {
+	billingOrganization?: string;
+}
+
+/** a flag left by another payer says nothing about the current one */
+export function outOfCreditsApplies(
+	flag: OutOfCreditsFlag | null,
+	billingOrganization: string | undefined
+): boolean {
+	return (
+		flag !== null && (flag.billingOrganization || undefined) === (billingOrganization || undefined)
+	);
+}
+
 export interface OutOfCreditsCopy {
 	title: string;
 	body: string;

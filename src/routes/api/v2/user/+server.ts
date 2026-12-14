@@ -11,7 +11,9 @@ export const GET: RequestHandler = async ({ locals }) => {
 					email: locals.user.email,
 					isAdmin: locals.user.isAdmin ?? false,
 					isEarlyAccess: locals.user.isEarlyAccess ?? false,
-					outOfCredits: Boolean(locals.user.outOfCreditsAt),
+					outOfCredits: locals.user.outOfCredits
+						? { billingOrganization: locals.user.outOfCredits.billingOrganization }
+						: null,
 				}
 			: null
 	);
