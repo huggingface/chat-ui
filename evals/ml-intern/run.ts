@@ -13,6 +13,7 @@
  *   ML_EVAL_BUILD_ONLY     1 builds the app with the eval env and exits
  *   ML_EVAL_TRACES_SPACE   trackio space for the traces, a bare name goes under the token user
  *   ML_EVAL_RUN_NAME       trackio run name, defaults to a timestamp
+ *   ML_EVAL_BILL_TO        org that jobs, sandboxes and inference are billed to, default the token user
  *
  * a failed check is a result, it exits 0 once result.json is written
  */
@@ -65,6 +66,7 @@ const OPENAI_API_KEY = process.env.OPENAI_API_KEY || HF_TOKEN;
 const OPENAI_BASE_URL = process.env.OPENAI_BASE_URL || "https://router.huggingface.co/v1";
 const complete = routerComplete(OPENAI_BASE_URL, OPENAI_API_KEY);
 const PORT = Number(process.env.ML_EVAL_PORT ?? 5210);
+const BILL_TO = process.env.ML_EVAL_BILL_TO ?? "";
 // An IP literal, not localhost: the app's SSRF guard blocks `localhost`.
 const APP_URL = `http://127.0.0.1:${PORT}`;
 const COOKIE_NAME = "hf-chat";
@@ -173,6 +175,15 @@ export async function seedSession(mongoUrl: string): Promise<{ cookie: string; u
 			// No refresh token, so the app uses it as-is until expiresAt.
 			oauth: { token: { value: HF_TOKEN, expiresAt: day } },
 		});
+		if (BILL_TO) {
+			// the settings route asks the hub for billing orgs, which a scoped token cannot list
+			await db.collection("settings").insertOne({
+				userId,
+				billingOrganization: BILL_TO,
+				createdAt: now,
+				updatedAt: now,
+			});
+		}
 		return { cookie: `${COOKIE_NAME}=${secret}`, username: me.name };
 	} finally {
 		await client.close();

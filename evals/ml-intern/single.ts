@@ -1,7 +1,8 @@
 /**
  * run one request against ml intern and write what happened, for a runner that grades it itself
  *
- * env, on top of HF_TOKEN, OPENAI_*, ML_EVAL_PORT, ML_EVAL_SKIP_BUILD and ML_EVAL_OUT from run.ts
+ * env, on top of HF_TOKEN, OPENAI_*, ML_EVAL_PORT, ML_EVAL_SKIP_BUILD, ML_EVAL_OUT and ML_EVAL_BILL_TO
+ * from run.ts
  *   ML_EVAL_PROMPT_FILE    required, the message to send
  *   ML_EVAL_BRIEF_FILE     what the simulated user wants and would say if asked
  *   ML_EVAL_MODEL          required, <router model id>:<provider>
