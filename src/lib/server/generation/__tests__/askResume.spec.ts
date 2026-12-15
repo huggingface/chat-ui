@@ -50,7 +50,7 @@ vi.mock("$lib/server/urlSafety", async (importOriginal) => ({
 vi.mock("$lib/server/mcp/tools", () => ({
 	getOpenAiToolsForMcp: async (servers: (typeof mocks.toolServers)[number]) => {
 		mocks.toolServers.push(servers);
-		return { tools: [], mapping: {} };
+		return { tools: [], mapping: {}, failed: [] };
 	},
 	resetMcpToolsCache: () => {},
 }));
