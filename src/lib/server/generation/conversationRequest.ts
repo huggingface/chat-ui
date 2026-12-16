@@ -44,6 +44,7 @@ import { restoreRunningShape } from "$lib/utils/messageShape";
 import { applyUpdateToMessage } from "$lib/server/generation/applyUpdate";
 import { AbortRegistry } from "$lib/server/abortRegistry";
 import { createGenerationWriter, type GenerationWriter } from "$lib/server/generation/writer";
+import { isDocumentTooLarge, TOO_LARGE_ERROR } from "$lib/server/generation/documentTooLarge";
 import { turnEnded, turnRunning } from "$lib/server/generation/turnState";
 import { clampStoppedContent } from "$lib/server/stopTruncation";
 import { MetricsServer } from "$lib/server/metrics";
@@ -902,12 +903,37 @@ export async function generateConversationResponse({
 			});
 			if (endedUpdate) await update(endedUpdate);
 
-			await persistConversation();
-			await writer.finish({
-				status: hasError ? "error" : abortedByUser ? "interrupted" : "completed",
-			});
-			clearInterval(abortMarkerWatcher);
-			abortRegistry.unregister(conversationKey, ctrl);
+			// The run's timers must stop however the final save goes: before this, a
+			// save MongoDB refused left the writer materialising onto the oversized
+			// conversation every few seconds, and its heartbeat kept the run looking
+			// alive to the reaper, until the process restarted.
+			let saveError: unknown;
+			try {
+				await persistConversation();
+			} catch (err) {
+				saveError = err;
+				hasError = true;
+				if (isDocumentTooLarge(err)) {
+					logger.error(
+						{ err, conversationId: conversationKey },
+						"Conversation too large to save; ending the turn"
+					);
+					await update({
+						type: MessageUpdateType.Status,
+						status: MessageUpdateStatus.Error,
+						message: TOO_LARGE_ERROR,
+					}).catch(() => {});
+				}
+			}
+			try {
+				await writer.finish({
+					status: hasError ? "error" : abortedByUser ? "interrupted" : "completed",
+				});
+			} finally {
+				clearInterval(abortMarkerWatcher);
+				abortRegistry.unregister(conversationKey, ctrl);
+			}
+			if (saveError && !isDocumentTooLarge(saveError)) throw saveError;
 			if (endedUpdate && isMlAssistantConversation(conv)) {
 				const { kickQueuedTurn } = await import("$lib/server/queuedInputs/drain");
 				kickQueuedTurn(convId);
