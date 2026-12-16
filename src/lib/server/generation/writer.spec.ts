@@ -1,5 +1,5 @@
-import { afterEach, beforeAll, describe, it, expect } from "vitest";
-import { ObjectId } from "mongodb";
+import { afterEach, beforeAll, describe, it, expect, vi } from "vitest";
+import { MongoServerError, ObjectId } from "mongodb";
 import { randomUUID } from "node:crypto";
 import { collections, ready } from "$lib/server/database";
 import { createGenerationWriter, mergedStreamToken } from "./writer";
@@ -169,5 +169,50 @@ describe.sequential("generation writer cursor", () => {
 		const [stored] =
 			(await collections.conversations.findOne({ _id: conversationId }))?.messages ?? [];
 		expect(stored).toMatchObject({ content: "Sunny.", reasoning: "Done.", contentShape: 2 });
+	});
+
+	// Regression: a conversation over the 16 MiB limit made every materialise fail,
+	// and the timer kept retrying it every few seconds for as long as the process lived.
+	it("stops materialising once MongoDB refuses the conversation as too large", async () => {
+		const conversationId = new ObjectId();
+		const messageId = randomUUID();
+		const generationId = randomUUID();
+		const now = new Date();
+
+		await collections.conversations.insertOne({
+			_id: conversationId,
+			messages: [{ id: messageId, from: "assistant", content: "", createdAt: now, updatedAt: now }],
+			createdAt: now,
+			updatedAt: now,
+		} as never);
+
+		const tooLarge = new MongoServerError({
+			message: "Resulting document after update is larger than 16777216",
+			code: 10334,
+		});
+		const updateOne = vi.spyOn(collections.conversations, "updateOne").mockRejectedValue(tooLarge);
+
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		try {
+			const writer = await createGenerationWriter({
+				generationId,
+				conversationId,
+				messageId,
+				snapshot: () => ({ content: "x" }),
+			});
+			writer.push(text("x"));
+
+			await vi.advanceTimersByTimeAsync(3_000);
+			await vi.waitFor(() => expect(updateOne).toHaveBeenCalledTimes(1));
+			await vi.advanceTimersByTimeAsync(30_000);
+			await writer.finish({ status: "error" });
+
+			expect(updateOne).toHaveBeenCalledTimes(1);
+			const run = await collections.generations.findOne({ generationId });
+			expect(run?.status).toBe("error");
+		} finally {
+			vi.useRealTimers();
+			updateOne.mockRestore();
+		}
 	});
 });
