@@ -56,9 +56,14 @@ interface ServerCacheEntry {
 	fetchedAt: number;
 	ttlMs: number;
 	tools: CachedServerTool[];
+	failed?: true;
 }
 
 const DEFAULT_TTL_MS = 60_000;
+// one budget for both attempts so a server that hangs is not asked twice
+const LIST_DEADLINE_MS = 30_000;
+// short because a remembered failure also hides a server that has come back
+const FAILED_TTL_MS = 30_000;
 const MAX_CACHE_ENTRIES = 1_000;
 const cache = new Map<string, ServerCacheEntry>();
 
@@ -190,6 +195,14 @@ function readAnnotations(raw: unknown): McpToolAnnotations | undefined {
 	return Object.keys(annotations).length > 0 ? annotations : undefined;
 }
 
+function rejectOnAbort(signal: AbortSignal): Promise<never> {
+	return new Promise((_, reject) => {
+		const fail = () => reject(signal.reason);
+		if (signal.aborted) fail();
+		else signal.addEventListener("abort", fail, { once: true });
+	});
+}
+
 async function listServerTools(
 	server: McpServerConfig,
 	opts: { signal?: AbortSignal } = {}
@@ -197,22 +210,31 @@ async function listServerTools(
 	const url = new URL(server.url);
 	const client = createMcpClient();
 	const fetch = mcpFetchForServer(server);
-	try {
+	const connectAndList = async () => {
 		try {
 			const transport = new StreamableHTTPClientTransport(url, {
 				requestInit: { headers: server.headers, signal: opts.signal },
 				fetch,
 			});
 			await client.connect(transport);
-		} catch {
+		} catch (err) {
+			if (opts.signal?.aborted) throw err;
 			const transport = new SSEClientTransport(url, {
 				requestInit: { headers: server.headers, signal: opts.signal },
 				fetch,
 			});
 			await client.connect(transport);
 		}
-
-		const response = await client.listTools({});
+		return client.listTools({});
+	};
+	try {
+		// the SSE transport ignores the requestInit signal so only closing the client stops it
+		const listing = connectAndList();
+		// it still settles after losing the race with nobody left to catch it
+		listing.catch(() => {});
+		const response = await (opts.signal
+			? Promise.race([listing, rejectOnAbort(opts.signal)])
+			: listing);
 		const tools = Array.isArray(response?.tools) ? (response.tools as ListedTool[]) : [];
 		try {
 			logger.debug(
@@ -259,28 +281,78 @@ async function fetchServerTools(
 	return normalized;
 }
 
+class McpListTimeoutError extends Error {
+	override name = "McpListTimeoutError";
+	constructor() {
+		super(`no tool list within ${LIST_DEADLINE_MS}ms`);
+	}
+}
+
+async function fetchServerToolsWithRetry(
+	server: McpServerConfig,
+	outer?: AbortSignal
+): Promise<CachedServerTool[]> {
+	const deadline = new AbortController();
+	const timer = setTimeout(() => deadline.abort(new McpListTimeoutError()), LIST_DEADLINE_MS);
+	const signal = outer ? AbortSignal.any([outer, deadline.signal]) : deadline.signal;
+	try {
+		try {
+			return await fetchServerTools(server, { signal });
+		} catch (err) {
+			if (signal.aborted) throw err;
+		}
+		return await fetchServerTools(server, { signal });
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** names and codes only, an error message can quote a url that carries a key */
+function describeListingError(err: unknown) {
+	const read = (value: unknown, key: string): unknown =>
+		isPlainObject(value) || value instanceof Error
+			? (value as Record<string, unknown>)[key]
+			: undefined;
+	const text = (value: unknown) =>
+		typeof value === "string" || typeof value === "number" ? value : undefined;
+	return {
+		errorClass: text(read(err, "name")) ?? typeof err,
+		code: text(read(err, "code")),
+		status: text(read(read(err, "data"), "status")),
+		cause: text(read(read(err, "cause"), "code")) ?? text(read(read(err, "cause"), "name")),
+	};
+}
+
 export async function getOpenAiToolsForMcp(
 	servers: McpServerConfig[],
 	{ ttlMs = DEFAULT_TTL_MS, signal }: { ttlMs?: number; signal?: AbortSignal } = {}
-): Promise<{ tools: OpenAiTool[]; mapping: Record<string, McpToolMapping> }> {
+): Promise<{
+	tools: OpenAiTool[];
+	mapping: Record<string, McpToolMapping>;
+	/** names of the servers whose listing failed */
+	failed: string[];
+}> {
 	const now = Date.now();
 	evictExpired(now);
 
+	const failed = new Set<string>();
 	// Resolve each server's tools from the per-server cache; only cold servers
-	// are fetched, in parallel. A failed listing contributes no tools and caches
-	// nothing, so the next request retries that server.
+	// are fetched, in parallel.
 	const listed = await Promise.all(
 		servers.map(async (server): Promise<CachedServerTool[]> => {
 			const key = serverCacheKey(server);
 			const cached = cache.get(key);
 			if (cached) {
+				if (cached.failed) failed.add(server.name);
 				return cached.tools;
 			}
+			const startedAt = Date.now();
 			try {
-				const tools = await fetchServerTools(server, { signal });
+				const tools = await fetchServerToolsWithRetry(server, signal);
 				cache.set(key, { fetchedAt: now, ttlMs, tools });
 				return tools;
 			} catch (err) {
+				failed.add(server.name);
 				logger.debug(
 					{
 						server: server.name,
@@ -289,6 +361,19 @@ export async function getOpenAiToolsForMcp(
 					},
 					"[mcp] failed to list tools for server"
 				);
+				// the user stopping the turn says nothing about the server
+				if (signal?.aborted) return [];
+				logger.warn(
+					{
+						server: server.name,
+						...describeListingError(err),
+						elapsedMs: Date.now() - startedAt,
+						retryAfterMs: FAILED_TTL_MS,
+					},
+					"[mcp] tool listing failed; server contributes no tools"
+				);
+				// not the request start or a listing that used its whole deadline is stored expired
+				cache.set(key, { fetchedAt: Date.now(), ttlMs: FAILED_TTL_MS, tools: [], failed: true });
 				return [];
 			}
 		})
@@ -353,7 +438,7 @@ export async function getOpenAiToolsForMcp(
 		}
 	}
 
-	return { tools, mapping };
+	return { tools, mapping, failed: [...failed] };
 }
 
 export function resetMcpToolsCache() {

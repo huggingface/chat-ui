@@ -60,7 +60,7 @@ vi.mock("$lib/server/mcp/registry", () => ({
 	loadMcpServersOnStartup: () => [],
 }));
 vi.mock("$lib/server/mcp/tools", () => ({
-	getOpenAiToolsForMcp: async () => ({ tools: [], mapping: {} }),
+	getOpenAiToolsForMcp: async () => ({ tools: [], mapping: {}, failed: [] }),
 	resetMcpToolsCache: () => {},
 }));
 vi.mock("$lib/server/urlSafety", async (original) => ({

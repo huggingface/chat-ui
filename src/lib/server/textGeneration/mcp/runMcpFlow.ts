@@ -32,10 +32,12 @@ import {
 import type { TextGenerationContext } from "../types";
 import {
 	hasAuthHeader,
+	isHfMcpServer,
 	isStrictHfMcpLogin,
 	hasNonEmptyToken,
 	isExaMcpServer,
 } from "$lib/server/mcp/hf";
+import { ML_ASSISTANT_HUB_TOOLS_UNAVAILABLE } from "$lib/server/mlAssistantPrompt";
 import { buildImageRefResolver } from "./fileRefs";
 import { createVirtualFileExpander } from "$lib/server/mlFiles/expand";
 import { createThinkTagEscaper, unescapeThinkTags } from "$lib/utils/escapeThinkTags";
@@ -604,9 +606,21 @@ export async function* runMcpFlow({
 	let producedOutput = false;
 
 	try {
-		const { tools: mcpTools, mapping } = await getOpenAiToolsForMcp(servers, {
+		const {
+			tools: mcpTools,
+			mapping,
+			failed: unlistedServers,
+		} = await getOpenAiToolsForMcp(servers, {
 			signal: abortSignal,
 		});
+		const hubToolsUnavailable =
+			mlAssistant && servers.some((s) => isHfMcpServer(s.url) && unlistedServers.includes(s.name));
+		if (hubToolsUnavailable) {
+			logger.warn(
+				{ conversationId: conv._id.toString() },
+				"[mcp] ML Intern turn runs without Hub tools; the model is told they failed to load"
+			);
+		}
 		const { oaTools, shapedMcpTools, collisions } = assembleTools({
 			builtinTools,
 			mcpTools,
@@ -754,7 +768,11 @@ export async function* runMcpFlow({
 				builtinTools,
 				conv,
 				messageId,
-				turnContext,
+				turnContext: hubToolsUnavailable
+					? [turnContext, ML_ASSISTANT_HUB_TOOLS_UNAVAILABLE]
+							.filter((text): text is string => !!text)
+							.join("\n\n")
+					: turnContext,
 				stateBlock: stateBlock?.text,
 			});
 		let built = await buildPrompt("budget");
