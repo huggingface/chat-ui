@@ -3,6 +3,7 @@ import { collections, ready } from "$lib/server/database";
 import { ObjectId } from "mongodb";
 import { createTestUser, cleanupTestData } from "$lib/server/api/__tests__/testHelpers";
 import { streamFor, type Round } from "$lib/server/textGeneration/__tests__/replayHarness";
+import { pickRunModel, steerRun } from "$lib/server/mlRun";
 import { getOrCreateThread, enqueueInput, inputKey, SlackLeader } from "./store";
 import { ensureConversation, runSlackTurn, stopSlackTurn, skipSlackQuestion } from "./engine";
 import { questionModal, readAnswers } from "./presentation";
@@ -52,13 +53,14 @@ vi.mock("$lib/utils/mlAssistantFlag", () => ({ ML_ASSISTANT_MODE: true }));
 vi.mock("$lib/server/mlAssistantModels", async (original) => ({
 	...(await original<typeof import("$lib/server/mlAssistantModels")>()),
 	resolveMlAssistantModel: () => "test-org/test-model",
+	mlAssistantModelIds: () => ["test-org/test-model", "test-org/text-only"],
 }));
 vi.mock("$lib/server/mcp/registry", () => ({
 	getMcpServers: () => [],
 	loadMcpServersOnStartup: () => [],
 }));
 vi.mock("$lib/server/mcp/tools", () => ({
-	getOpenAiToolsForMcp: async () => ({ tools: [], mapping: {} }),
+	getOpenAiToolsForMcp: async () => ({ tools: [], mapping: {}, failed: [] }),
 	resetMcpToolsCache: () => {},
 }));
 vi.mock("$lib/server/urlSafety", async (original) => ({
@@ -687,4 +689,61 @@ it("allows an explicit retry of a failed input but deduplicates concurrent click
 	expect(row?.status).toBe("queued");
 	expect(row?.error).toBeUndefined();
 	expect(row?.failureNotified).toBeUndefined();
+});
+
+describe("Slack model pick", () => {
+	const OTHER = "test-org/text-only";
+	const stored = async (thread: { conversationId: ObjectId }) =>
+		await collections.conversations.findOne({ _id: thread.conversationId });
+	const run = (thread: { conversationId: ObjectId }, user: { _id: ObjectId }) => ({
+		conversationId: thread.conversationId,
+		ownerId: user._id,
+	});
+
+	it("switches when the owner's next message starts a turn, and stamps the earlier producer", async () => {
+		const { thread, user } = await setup();
+		rounds({ content: "First answer" }, { content: "Second answer" });
+		await runSlackTurn(thread, user, { text: "First" });
+		expect(await pickRunModel(run(thread, user), OTHER)).toBe(true);
+		expect(await stored(thread)).toMatchObject({
+			model: "test-org/test-model",
+			pendingModel: OTHER,
+		});
+
+		await runSlackTurn(thread, user, { text: "Second" });
+		const conv = await stored(thread);
+		expect(conv?.model).toBe(OTHER);
+		expect(conv?.pendingModel).toBeUndefined();
+		expect(mocks.create.mock.calls[1][0].model).toContain(OTHER);
+		// the turn saves its own copy of the messages, the backfill must survive that save
+		const first = conv?.messages.find((m) => m.content === "First answer");
+		expect(first?.routerMetadata?.model).toBe("test-org/test-model");
+	});
+
+	it("switches when a queued message starts the next turn", async () => {
+		const { thread, user } = await setup();
+		rounds({ content: "First answer" }, { content: "Queued answer" });
+		await runSlackTurn(thread, user, { text: "First" });
+		await pickRunModel(run(thread, user), OTHER);
+		await steerRun({ run: run(thread, user), text: "From the queue", source: "slack" });
+		await vi.waitFor(
+			async () => expect((await stored(thread))?.messages.at(-1)?.content).toBe("Queued answer"),
+			{ timeout: 5000 }
+		);
+		expect(await stored(thread)).toMatchObject({ model: OTHER });
+		expect((await stored(thread))?.pendingModel).toBeUndefined();
+		expect(mocks.create.mock.calls[1][0].model).toContain(OTHER);
+	});
+
+	it("drops a pick that is no longer offered", async () => {
+		const { thread, user } = await setup();
+		rounds({ content: "Answer" });
+		await collections.conversations.updateOne(
+			{ _id: thread.conversationId },
+			{ $set: { pendingModel: "test-org/removed-model" } }
+		);
+		await runSlackTurn(thread, user, { text: "Go" });
+		expect((await stored(thread))?.model).toBe("test-org/test-model");
+		expect((await stored(thread))?.pendingModel).toBeUndefined();
+	});
 });

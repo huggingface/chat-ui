@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => ({
 		string,
 		{ fnName: string; server: string; tool: string }
 	>,
+	unlistedServers: [] as string[],
 	loadSessionJobLabels: vi.fn(async () => ({
 		session: "0123456789abcdef",
 		ownJobs: new Map<string, string | undefined>(),
@@ -108,10 +109,11 @@ vi.mock("$lib/server/urlSafety", () => ({ isValidUrl: () => true }));
 vi.mock("$lib/server/mcp/tools", () => ({
 	getOpenAiToolsForMcp: async (servers: unknown[]) =>
 		servers.length === 0
-			? { tools: [], mapping: {} }
+			? { tools: [], mapping: {}, failed: [] }
 			: {
 					tools: mocks.mcpTools,
 					mapping: mocks.mapping,
+					failed: mocks.unlistedServers,
 				},
 }));
 
@@ -312,6 +314,7 @@ beforeEach(() => {
 	mocks.mcpTools = [{ type: "function", function: { name: "do_thing" } }];
 	mocks.servers = [{ name: "hf", url: "https://example.test/mcp" }];
 	mocks.mapping = { do_thing: { fnName: "do_thing", server: "hf", tool: "do_thing" } };
+	mocks.unlistedServers = [];
 	mocks.loadSessionJobLabels.mockClear();
 	mocks.getAbortTime.mockReturnValue(undefined);
 	for (const list of [
@@ -811,6 +814,8 @@ describe("runMcpFlow offering the question tool", () => {
 			"check_space",
 			"create_trackio",
 			"read_trackio",
+			"open_paper",
+			"read_paper",
 			"create_workflow",
 			"write_file",
 			"edit_file",
@@ -824,6 +829,46 @@ describe("runMcpFlow offering the question tool", () => {
 		const { result } = await runFlow();
 		expect(result).toBe("not_applicable");
 		expect(mocks.create).not.toHaveBeenCalled();
+	});
+});
+
+describe("runMcpFlow when a tool listing failed", () => {
+	const inMlMode = { conv: { _id: new ObjectId(), mlAssistant: true } } as unknown as Parameters<
+		typeof runMcpFlow
+	>[0];
+	const sent = () => JSON.stringify(requestMessages(0));
+
+	it("tells the model in ML Assistant mode that the Hub tools failed to load", async () => {
+		mocks.unlistedServers = ["Hugging Face"];
+		scriptRounds([{ content: "the answer" }]);
+
+		const { result } = await runFlow(inMlMode);
+
+		expect(result).toBe("completed");
+		const last = requestMessages(0).at(-1);
+		expect(last?.role).toBe("user");
+		expect(JSON.stringify(last)).toContain("Hub tools unavailable");
+	});
+
+	it("says nothing in the mode when the Hub server listed its tools", async () => {
+		scriptRounds([{ content: "the answer" }]);
+		await runFlow(inMlMode);
+		expect(sent()).not.toContain("Hub tools unavailable");
+	});
+
+	it("says nothing in the mode when only another server failed", async () => {
+		mocks.unlistedServers = ["hf"];
+		scriptRounds([{ content: "the answer" }]);
+		await runFlow(inMlMode);
+		expect(sent()).not.toContain("Hub tools unavailable");
+	});
+
+	it("says nothing outside the mode", async () => {
+		mocks.servers = [{ name: "Hugging Face", url: "https://huggingface.co/mcp?login" }];
+		mocks.unlistedServers = ["Hugging Face"];
+		scriptRounds([{ content: "the answer" }]);
+		await runFlow();
+		expect(sent()).not.toContain("Hub tools unavailable");
 	});
 });
 

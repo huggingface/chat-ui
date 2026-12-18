@@ -2,11 +2,11 @@ import SpacePane from "./SpacePane.svelte";
 import { render } from "vitest-browser-svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tick } from "svelte";
-import { sidePane, type SidePaneSpace } from "$lib/stores/sidePane.svelte";
+import { sidePane, type PaneTabOf } from "$lib/stores/sidePane.svelte";
 
 // no such space, the hub 404 page never answers get
 const ORIGIN = "https://chat-ui-test-no-such-space-0.hf.space";
-const SPACE: SidePaneSpace = {
+const SPACE = {
 	url: ORIGIN,
 	label: "chat-ui-test/no-such-space-0",
 	spaceId: "chat-ui-test/no-such-space-0",
@@ -47,6 +47,8 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
+/** the store's own tab, so a check updating it reaches the rendered pane */
+const spaceTab = () => sidePane.tabs.find((tab) => tab.kind === "space") as PaneTabOf<"space">;
 const frameOf = (root: ParentNode) => root.querySelector("iframe") as HTMLIFrameElement;
 const stateOf = (root: ParentNode) =>
 	root.querySelector("[data-console-state]")?.getAttribute("data-console-state");
@@ -70,7 +72,7 @@ const LOAD_WAIT = { timeout: 20_000 };
 
 async function mounted() {
 	sidePane.openSpace(SPACE);
-	const view = render(SpacePane, { items, conversationId: CONV });
+	const view = render(SpacePane, { tab: spaceTab(), items, conversationId: CONV });
 	await tick();
 	await vi.waitFor(() => expect(loads()).toHaveLength(1), LOAD_WAIT);
 	return view.container;
@@ -142,7 +144,7 @@ describe("SpacePane console forwarding", () => {
 		let release!: () => void;
 		holdLoading = new Promise((resolve) => (release = resolve));
 		sidePane.openSpace(SPACE);
-		const view = render(SpacePane, { items, conversationId: CONV });
+		const view = render(SpacePane, { tab: spaceTab(), items, conversationId: CONV });
 		await vi.waitFor(() => expect(loads()).toHaveLength(1), LOAD_WAIT);
 		speak(frameOf(view.container).contentWindow, ORIGIN, state([1]));
 		await view.rerender({ items, conversationId: "6ad03a4c353929f19edc5610" });
@@ -215,12 +217,13 @@ describe("SpacePane console forwarding", () => {
 		await new Promise((r) => setTimeout(r, 300));
 		expect(loads()).toHaveLength(1);
 		expect(frameOf(root)).toBe(frame);
-		expect(sidePane.space?.checkId).toBe("check-2");
+		expect(spaceTab().checkId).toBe("check-2");
 	});
 
 	it("frames a private Space with the token the server minted, once per Space", async () => {
 		sidePane.openSpace({ ...SPACE, private: true });
 		const { container } = render(SpacePane, {
+			tab: spaceTab(),
 			items: [{ ...items[0], private: true }],
 			conversationId: CONV,
 		});
@@ -238,7 +241,7 @@ describe("SpacePane console forwarding", () => {
 
 	it("shows the Space without any handshake on a shared view", async () => {
 		sidePane.openSpace(SPACE);
-		const { container } = render(SpacePane, { items });
+		const { container } = render(SpacePane, { tab: spaceTab(), items });
 		const frame = await vi.waitFor(() => {
 			const found = frameOf(container);
 			expect(found).toBeTruthy();

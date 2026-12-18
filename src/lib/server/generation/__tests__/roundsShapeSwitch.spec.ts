@@ -41,7 +41,7 @@ vi.mock("$lib/server/urlSafety", async (importOriginal) => ({
 	isValidUrl: () => true,
 }));
 vi.mock("$lib/server/mcp/tools", () => ({
-	getOpenAiToolsForMcp: async () => ({ tools: [], mapping: {} }),
+	getOpenAiToolsForMcp: async () => ({ tools: [], mapping: {}, failed: [] }),
 	resetMcpToolsCache: () => {},
 }));
 vi.mock("$lib/server/mcp/httpClient", () => ({
