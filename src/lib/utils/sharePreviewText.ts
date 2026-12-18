@@ -97,7 +97,11 @@ export function cleanTextForMeta(text: string, maxLength: number): string {
 	let out = text.normalize("NFC").replace(INVISIBLE_RE, " ");
 	out = out.replace(/\s+/g, " ").trim();
 	if (out.length > maxLength) {
-		out = out.slice(0, maxLength).replace(/\s+\S*$/, "") + ELLIPSIS;
+		// Slicing by UTF-16 code units can split a surrogate pair (emoji and
+		// other astral characters) and leave a lone high surrogate at the end,
+		// which serializes as a replacement character in the meta tag.
+		const sliced = out.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, "");
+		out = sliced.replace(/\s+\S*$/, "") + ELLIPSIS;
 	}
 	return out;
 }
