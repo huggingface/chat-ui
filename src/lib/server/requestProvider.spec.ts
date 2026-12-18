@@ -41,6 +41,23 @@ describe("requestProvider", () => {
 		expect(pick({ id: model.id }, chat, { [model.id]: "together" })).toBe("together");
 	});
 
+	it("keeps the preference when provider entries only describe capabilities", () => {
+		const metadataOnly = {
+			id: model.id,
+			providers: [{ supports_tools: true }, { provider: "", context_length: 32768 }],
+		};
+		expect(requestProvider(metadataOnly, chat, { [model.id]: "together" })).toEqual({
+			provider: "together",
+			providerIsDefault: false,
+		});
+	});
+
+	it("still checks selections against named providers in a mixed list", () => {
+		const mixed = { ...model, providers: [...model.providers, { supports_tools: true }] };
+		expect(pick(mixed, chat, { [model.id]: "novita" })).toBe("novita");
+		expect(pick(mixed, chat, { [model.id]: "together" })).toBeUndefined();
+	});
+
 	it("drops an unlisted ML Intern pin too", () => {
 		mocked.pins.set(model.id, "together");
 		expect(pick(model, intern, {})).toBeUndefined();
@@ -124,5 +141,17 @@ describe("listedDefaultProvider", () => {
 		expect(listedDefaultProvider({ ...model, defaultProvider: "novita" })).toBe("novita");
 		expect(listedDefaultProvider({ ...model, defaultProvider: "together" })).toBeUndefined();
 		expect(listedDefaultProvider(model)).toBeUndefined();
+	});
+
+	it("keeps the default if the model only provides capability metadata", () => {
+		const metadataOnly = {
+			id: model.id,
+			defaultProvider: "novita",
+			providers: [{ supports_tools: true }],
+		};
+		expect(routedProvider(metadataOnly)).toEqual({
+			provider: "novita",
+			providerIsDefault: true,
+		});
 	});
 });
