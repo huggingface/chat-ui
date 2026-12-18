@@ -46,6 +46,7 @@ import { restoreRunningShape } from "$lib/utils/messageShape";
 import { applyUpdateToMessage } from "$lib/server/generation/applyUpdate";
 import { AbortRegistry } from "$lib/server/abortRegistry";
 import { createGenerationWriter, type GenerationWriter } from "$lib/server/generation/writer";
+import { isDocumentTooLarge, TOO_LARGE_ERROR } from "$lib/server/generation/documentTooLarge";
 import { turnEnded, turnRunning } from "$lib/server/generation/turnState";
 import { clampStoppedContent } from "$lib/server/stopTruncation";
 import { MetricsServer } from "$lib/server/metrics";
@@ -175,9 +176,9 @@ export async function generateConversationResponse({
 	}
 
 	// fetch the model
-	const model = models.find((m) => m.id === conv.model);
+	const storedModel = models.find((m) => m.id === conv.model);
 
-	if (!model) {
+	if (!storedModel) {
 		error(410, "Model not available anymore");
 	}
 
@@ -338,6 +339,19 @@ export async function generateConversationResponse({
 		if (!claim) error(409, TURN_BUSY_MESSAGE);
 		releaseTurnStart = claim.release;
 	}
+
+	// Under the turn start claim, so the switch never lands on a turn that is running. An answered
+	// question continues the task that asked it, on the model that task started with.
+	if (conv.pendingModel && !resumeElicitationId) {
+		try {
+			const { applyPendingModel } = await import("$lib/server/conversationSettings");
+			await applyPendingModel(conv);
+		} catch (err) {
+			await releaseTurnStart?.();
+			throw err;
+		}
+	}
+	const model = models.find((m) => m.id === conv.model) ?? storedModel;
 
 	// Asks exist only in ML Assistant conversations, so nothing else pays for the lookup.
 	if (!resumeElicitationId && isMlAssistantConversation(conv)) {
@@ -897,12 +911,37 @@ export async function generateConversationResponse({
 			});
 			if (endedUpdate) await update(endedUpdate);
 
-			await persistConversation();
-			await writer.finish({
-				status: hasError ? "error" : abortedByUser ? "interrupted" : "completed",
-			});
-			clearInterval(abortMarkerWatcher);
-			abortRegistry.unregister(conversationKey, ctrl);
+			// The run's timers must stop however the final save goes: before this, a
+			// save MongoDB refused left the writer materialising onto the oversized
+			// conversation every few seconds, and its heartbeat kept the run looking
+			// alive to the reaper, until the process restarted.
+			let saveError: unknown;
+			try {
+				await persistConversation();
+			} catch (err) {
+				saveError = err;
+				hasError = true;
+				if (isDocumentTooLarge(err)) {
+					logger.error(
+						{ err, conversationId: conversationKey },
+						"Conversation too large to save; ending the turn"
+					);
+					await update({
+						type: MessageUpdateType.Status,
+						status: MessageUpdateStatus.Error,
+						message: TOO_LARGE_ERROR,
+					}).catch(() => {});
+				}
+			}
+			try {
+				await writer.finish({
+					status: hasError ? "error" : abortedByUser ? "interrupted" : "completed",
+				});
+			} finally {
+				clearInterval(abortMarkerWatcher);
+				abortRegistry.unregister(conversationKey, ctrl);
+			}
+			if (saveError && !isDocumentTooLarge(saveError)) throw saveError;
 			if (endedUpdate && isMlAssistantConversation(conv)) {
 				const { kickQueuedTurn } = await import("$lib/server/queuedInputs/drain");
 				kickQueuedTurn(convId);

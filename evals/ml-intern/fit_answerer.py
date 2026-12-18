@@ -163,7 +163,7 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("collect")
     c.add_argument("--out", required=True)
-    c.add_argument("--model", default="google/gemma-4-31B-it:novita")
+    c.add_argument("--model", default="google/gemma-4-31B-it:parasail")
     c.add_argument("--base-url", default=os.environ.get("OPENAI_BASE_URL", "https://router.huggingface.co/v1"))
     f = sub.add_parser("fit")
     f.add_argument("dir")

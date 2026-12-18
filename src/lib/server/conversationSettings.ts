@@ -4,6 +4,7 @@ import { collections } from "$lib/server/database";
 import type { Conversation } from "$lib/types/Conversation";
 import { isMlAssistantConversation } from "$lib/server/mlAssistant";
 import { mlAssistantModelIds } from "$lib/server/mlAssistantModels";
+import { models } from "$lib/server/models";
 
 /** The mutable conversation settings both PATCH endpoints expose. */
 export interface ConversationSettingsUpdate {
@@ -116,5 +117,35 @@ export async function applyConversationSettings(
 		// document, so the backfill above must resolve `$model` before this
 		// overwrites it.
 		{ $set: updateValues },
+		// an explicit switch replaces a pick still waiting for the next turn
+		{ $unset: "pendingModel" },
 	]);
+}
+
+/**
+ * Switch to the model picked for the next turn, as that turn starts. A pick is held rather than
+ * applied at once because a turn that is running, or parked on a job or a question, keeps reading
+ * the conversation's model, and its saves would overwrite the producer backfill.
+ *
+ * The caller's copy gets the same switch and backfill as the stored document: the turn saves that
+ * copy's messages over the stored ones.
+ */
+export async function applyPendingModel(conv: Conversation): Promise<void> {
+	const picked = conv.pendingModel;
+	if (!picked) return;
+	delete conv.pendingModel;
+	const usable =
+		picked !== conv.model &&
+		models.some((m) => m.id === picked) &&
+		(!isMlAssistantConversation(conv) || mlAssistantModelIds().includes(picked));
+	if (!usable) {
+		await collections.conversations.updateOne({ _id: conv._id }, { $unset: { pendingModel: "" } });
+		return;
+	}
+	await applyConversationSettings({ _id: conv._id }, { model: picked });
+	for (const message of conv.messages) {
+		if (message.from === "assistant" && !message.routerMetadata?.model)
+			message.routerMetadata = { route: "", ...message.routerMetadata, model: conv.model };
+	}
+	conv.model = picked;
 }

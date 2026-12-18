@@ -299,6 +299,9 @@ export function mlAssistantTurnContext({
 	}]`;
 }
 
+/** names no tool, a model calls any tool name it reads even one it was not given */
+export const ML_ASSISTANT_HUB_TOOLS_UNAVAILABLE = `[Hub tools unavailable: the Hugging Face tool server did not return its tool list for this turn, so the tools for jobs, sandboxes, Hub files and repositories are missing from your tools right now. This is a temporary loading failure, not a property of this session. Do not tell the user the session has no compute or cannot write to the Hub, and do not work around the missing tools. Do the parts of the request that need none of them, say plainly that the Hub tools could not be loaded this turn, and ask the user to send their message again in a minute.]`;
+
 /**
  * Sent only when the conversation carries a budget. States the exact formula
  * the server gate computes, so the model can price a submission before

@@ -47,7 +47,7 @@ Nothing here gates a merge. Run an A/A (two arms of the same commit) first to se
 
 Each task has a `user` brief in `scenarios.ts`: what the simulated user wants and would say if
 asked. When the agent calls `ask_user_question`, `answerer.ts` answers as that user with
-`google/gemma-4-31B-it:novita`. A single choice or yes/no is lettered and asked with `max_tokens` 1
+`google/gemma-4-31B-it:parasail`. A single choice or yes/no is lettered and asked with `max_tokens` 1
 and `top_logprobs` 20, and the letter logprobs, divided by a fitted temperature (6.39), give each
 option a probability. Number, free-text and multiple-choice fields take one JSON-mode call,
 checked against the field. Options that raise the budget are never offered, and a question
@@ -60,18 +60,32 @@ option's probability and whether it fell back. The comparison reports the share 
 arm, and a jump there means the agent is asking questions the briefs do not settle.
 
 The temperature was fitted on 60 `LocalLLaMA/typed-decisions` questions against the annotators'
-majority answer. On 60 held-out ones it agrees with them 87% of the time, and its calibration
-error drops from 0.127 raw to 0.079. On 11 single-answer probe questions shaped like these tasks'
+majority answer. On 60 held-out ones it agrees with them 88% of the time, and its calibration
+error drops from 0.116 raw to 0.060. On 11 single-answer probe questions shaped like these tasks'
 it gets 10 right; the miss is a question the brief is silent on, where it picks by its own judgement
-over the recommended option. Refit when the answer model changes:
+over the recommended option. Refit when the answer model or its provider changes:
 
 ```bash
 OPENAI_API_KEY=hf_... uv run evals/ml-intern/fit_answerer.py collect --out <dir> --model <model:provider>
 uv run evals/ml-intern/fit_answerer.py fit <dir>
 ```
 
-The model needs to return logprobs: Gemma on deepinfra does not, and gpt-oss spends its first
-token on a channel marker.
+The provider needs to return logprobs, and the same model reads differently from one provider to
+the next. Of the router's providers for Gemma on 2026-12-08, coreweave, makora, modal, nextbit,
+parasail and primeintellect return them; crusoe, deepinfra, friendli, modelrun and open-inference
+do not, and novita, where the temperature was first fitted, no longer serves the model. Parasail
+and makora refit to the same 6.39, the other four to between 5.28 and 5.81. gpt-oss spends its
+first token on a channel marker.
+
+## Review cards
+
+When the agent calls `request_review` the run parks until the review is submitted. The runner
+submits it the way the pane's "mark all OK" does, once the turn has parked: every record approved
+as it is, no edits, comments or note. When the review has a destination the publish card that
+follows is answered with a push, or a pull request when a push is not offered, even where the card
+would default to not pushing. Neither goes to the answer model. `result.json` lists each approval
+under `reviews` with `source: "auto"`, and the publish card under `answers` with the review's id
+and a field whose `source` is `auto`, so neither counts as a model answer or a fallback.
 
 ## Running
 
@@ -85,6 +99,25 @@ Each run writes `result.json` (every task run, its checks, measures and trace), 
 the conversations in the export format under `exports/` and their production measures under
 `metrics/`, to `eval-output/ml-intern/<timestamp>` or `ML_EVAL_OUT`. The other settings are listed
 at the top of `run.ts`.
+
+### One request, graded elsewhere
+
+`single.ts` starts the same app, sends one message and writes `result.json` (the turn's updates,
+answers, review approvals, tool calls and final answer), `server.log` and the conversation export. It runs none of the
+checks here: it is for a runner that grades the outcome itself, such as a Harbor task.
+
+```bash
+HF_TOKEN=hf_... ML_EVAL_PROMPT_FILE=prompt.txt ML_EVAL_MODEL=<model id>:<provider> \
+  ML_EVAL_OUT=<dir> npm run eval:ml-intern:single
+```
+
+`ML_EVAL_BRIEF_FILE` is the simulated user's brief, `ML_EVAL_BUDGET_USD` and `ML_EVAL_TIMEOUT_MIN`
+default to 1 and 30. The prompt is sent as written: the agent works where the prompt tells it to,
+so a token limited to one org can push there if the prompt names that org. Jobs and sandboxes are
+another matter: the app starts them under the account that pays, which is the token's user unless
+`ML_EVAL_BILL_TO` names an org. Set it for a token that may only start jobs on that org; inference
+is then billed to the org as well. Jobs the turn leaves running are cancelled, as in the suite;
+`ML_EVAL_KEEP_JOBS=1` leaves them for the grader and lists them under `leftRunning`.
 
 The token pays for the jobs, so it needs job, sandbox and repo write permissions on an account
 with credits. Runs push repos and Spaces named `ml-eval-<task>-<run>-r<n>` into its namespace and

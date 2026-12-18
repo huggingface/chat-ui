@@ -15,6 +15,7 @@ import {
 	type MessageReasoningStreamUpdate,
 } from "$lib/types/MessageUpdate";
 import { registerActiveRun, unregisterActiveRun } from "./finalize";
+import { isDocumentTooLarge } from "./documentTooLarge";
 
 // Text and reasoning are the only per-token streams; both carry a `token`.
 function isStreamToken(e: MessageUpdate): e is MessageStreamUpdate | MessageReasoningStreamUpdate {
@@ -204,7 +205,13 @@ export async function createGenerationWriter(
 		}, delayMs);
 	};
 
+	// Set once MongoDB refuses the message write because the conversation is over
+	// the 16 MiB limit. The document does not shrink on its own, so every later
+	// attempt would fail the same way; the event log keeps being written.
+	let materializeRefused = false;
+
 	const materialize = (): Promise<void> => {
+		if (materializeRefused) return flush();
 		// Snapshot and sequence must be captured in the same synchronous block: an
 		// await here would let more tokens land in `content` while `seq` stayed put,
 		// and a reader resuming from that seq would replay text it already had.
@@ -218,26 +225,37 @@ export async function createGenerationWriter(
 			// written here would be skipped by a resuming reader and lost if the run dies before
 			// the final full save.
 			// finish materialises after the end of turn save, which may have converted the message
-			await collections.conversations.updateOne(
-				{
-					_id: conversationId,
-					messages: { $elemMatch: { id: messageId, contentShape: { $exists: false } } },
-				},
-				{
-					$set: {
-						"messages.$.content": snap.content,
-						...(snap.reasoning !== undefined ? { "messages.$.reasoning": snap.reasoning } : {}),
-						...(snap.files !== undefined ? { "messages.$.files": snap.files } : {}),
-						...(snap.routerMetadata !== undefined
-							? { "messages.$.routerMetadata": snap.routerMetadata }
-							: {}),
-						...(snap.updates !== undefined ? { "messages.$.updates": snap.updates } : {}),
-						"messages.$.materializedSeq": at,
-						"messages.$.updatedAt": new Date(),
-						updatedAt: new Date(),
+			if (materializeRefused) return;
+			try {
+				await collections.conversations.updateOne(
+					{
+						_id: conversationId,
+						messages: { $elemMatch: { id: messageId, contentShape: { $exists: false } } },
 					},
-				}
-			);
+					{
+						$set: {
+							"messages.$.content": snap.content,
+							...(snap.reasoning !== undefined ? { "messages.$.reasoning": snap.reasoning } : {}),
+							...(snap.files !== undefined ? { "messages.$.files": snap.files } : {}),
+							...(snap.routerMetadata !== undefined
+								? { "messages.$.routerMetadata": snap.routerMetadata }
+								: {}),
+							...(snap.updates !== undefined ? { "messages.$.updates": snap.updates } : {}),
+							"messages.$.materializedSeq": at,
+							"messages.$.updatedAt": new Date(),
+							updatedAt: new Date(),
+						},
+					}
+				);
+			} catch (err) {
+				if (!isDocumentTooLarge(err)) throw err;
+				materializeRefused = true;
+				clearInterval(materializeTimer);
+				logger.error(
+					{ err, generationId, conversationId: conversationId.toString() },
+					"[generation] conversation too large to save; no longer writing progress onto the message"
+				);
+			}
 		});
 	};
 

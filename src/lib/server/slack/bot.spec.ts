@@ -17,6 +17,7 @@ import {
 	ANSWER_VIEW,
 	RESUME_ACTION,
 	STOP_ACTION,
+	MODEL_ACTION,
 	PICK_ACTION,
 	SELECT_ACTION,
 	SUBMIT_ACTION,
@@ -42,6 +43,7 @@ const mocks = vi.hoisted(() => ({
 	sideQuestion: vi.fn(),
 	views: vi.fn(),
 	tokens: [] as string[],
+	modelIds: [] as string[],
 	authorize: undefined as
 		| ((source: { teamId?: string }, body?: { type?: string }) => Promise<{ botToken?: string }>)
 		| undefined,
@@ -49,6 +51,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("$lib/server/mlSideQuestion", () => ({
 	answerSideQuestion: mocks.sideQuestion,
 	SIDE_QUESTION_MAX_CHARS: 4000,
+}));
+vi.mock("$lib/server/mlAssistantModels", async (original) => ({
+	...(await original<typeof import("$lib/server/mlAssistantModels")>()),
+	mlAssistantModelIds: () => mocks.modelIds,
 }));
 vi.mock("./identity", async (importOriginal) => {
 	const original = await importOriginal<typeof import("./identity")>();
@@ -141,6 +147,7 @@ beforeEach(async () => {
 	vi.clearAllMocks();
 	mocks.handlers.clear();
 	mocks.tokens.length = 0;
+	mocks.modelIds = [];
 	mocks.users.mockImplementation(async ({ user }: { user: string }) => ({
 		user: { id: user, team_id: "T123" },
 	}));
@@ -2362,5 +2369,113 @@ describe("other workspaces", () => {
 			"acme-event"
 		);
 		expect(mocks.ephemeral).not.toHaveBeenCalled();
+	});
+});
+
+describe("Slack model picker", () => {
+	const pick = (user: string, value: string) => ({
+		ack: vi.fn(),
+		body: {
+			type: "block_actions",
+			user: { id: user },
+			team: { id: "T123" },
+			channel: { id: "C123" },
+			message: { thread_ts: "100.0" },
+		},
+		action: { type: "static_select", selected_option: { value } },
+	});
+	async function session() {
+		const { user, locals } = await createTestUser();
+		const bot = new MlSlackBot(settings, user);
+		await bot.receive({ channel: "C123", user: "OWNER", text: "Go", ts: "100.0" }, "T123", "M1");
+		const thread = await collections.slackThreads.findOne({});
+		if (!thread) throw Error("No thread");
+		await createTestConversation(locals, {
+			_id: thread.conversationId,
+			model: "org/alpha",
+			messages: [{ id: crypto.randomUUID(), from: "assistant", content: "Working" }],
+		});
+		const handler = mocks.handlers.get(MODEL_ACTION);
+		if (!handler) throw Error("No handler");
+		return { bot, thread, handler };
+	}
+	const stored = async (thread: SlackThread) =>
+		await collections.conversations.findOne({ _id: thread.conversationId });
+	const card = () => {
+		const sent = [...mocks.post.mock.calls, ...mocks.update.mock.calls]
+			.map(([v]) => v)
+			.filter((v) => v.text.includes("💻 Jobs"))
+			.at(-1);
+		const select = sent.blocks
+			.flatMap((b: { elements?: unknown[] }) => b.elements ?? [])
+			.find((e: { action_id?: string }) => e.action_id === MODEL_ACTION);
+		return { text: sent.text as string, select };
+	};
+
+	it("offers the configured models on the status card with the current one selected", async () => {
+		mocks.modelIds = ["org/alpha", "org/beta"];
+		const { bot, thread } = await session();
+		await bot["publishSessionStatus"](thread, "working", []);
+		const { select, text } = card();
+		expect(select.options.map((o: { value: string }) => o.value)).toEqual(mocks.modelIds);
+		expect(select.initial_option).toMatchObject({ value: "org/alpha", text: { text: "alpha" } });
+		expect(text).not.toContain("Next request");
+	});
+
+	it("shows no picker when there is only one model", async () => {
+		mocks.modelIds = ["org/alpha"];
+		const { bot, thread } = await session();
+		await bot["publishSessionStatus"](thread, "working", []);
+		expect(JSON.stringify(mocks.post.mock.lastCall?.[0].blocks)).not.toContain(MODEL_ACTION);
+	});
+
+	it("holds the owner's pick for the next request without touching the running model", async () => {
+		mocks.modelIds = ["org/alpha", "org/beta"];
+		const { bot, thread, handler } = await session();
+		await handler(pick("OWNER", "org/beta"));
+		expect(await stored(thread)).toMatchObject({ model: "org/alpha", pendingModel: "org/beta" });
+		expect(mocks.ephemeral).toHaveBeenCalledWith(
+			expect.objectContaining({ user: "OWNER", text: expect.stringContaining("beta") })
+		);
+		// a working turn keeps showing the model it runs on, with the pick named in the text
+		await bot["publishSessionStatus"](thread, "working", [], true);
+		expect(card().select.initial_option.value).toBe("org/alpha");
+		expect(card().text).toContain("Next request: beta");
+		// once it is idle the menu shows what the next request will use
+		await bot["publishSessionStatus"](thread, "Finished", []);
+		expect(card().select.initial_option.value).toBe("org/beta");
+		expect(card().text).toContain("Next request: beta");
+	});
+
+	it("withdraws the pick when the owner picks the current model again", async () => {
+		mocks.modelIds = ["org/alpha", "org/beta"];
+		const { thread, handler } = await session();
+		await handler(pick("OWNER", "org/beta"));
+		await handler(pick("OWNER", "org/alpha"));
+		expect((await stored(thread))?.pendingModel).toBeUndefined();
+		expect(mocks.ephemeral).toHaveBeenLastCalledWith(
+			expect.objectContaining({ text: "ML Intern stays on alpha." })
+		);
+	});
+
+	it("tells anyone else their pick was not applied, and refuses unlisted models", async () => {
+		mocks.modelIds = ["org/alpha", "org/beta"];
+		const { thread, handler } = await session();
+		await handler(pick("ALICE", "org/beta"));
+		expect(mocks.ephemeral).toHaveBeenLastCalledWith(
+			expect.objectContaining({ user: "ALICE", text: expect.stringContaining("Only the person") })
+		);
+		await handler(pick("OWNER", "org/gamma"));
+		expect(await stored(thread)).toMatchObject({ model: "org/alpha" });
+		expect((await stored(thread))?.pendingModel).toBeUndefined();
+	});
+
+	it("still refreshes the card when the confirmation cannot be delivered", async () => {
+		mocks.modelIds = ["org/alpha", "org/beta"];
+		const { bot, thread, handler } = await session();
+		await bot["publishSessionStatus"](thread, "working", [], true);
+		mocks.ephemeral.mockRejectedValueOnce(new Error("slack down"));
+		await handler(pick("OWNER", "org/beta")).catch(() => {});
+		expect((await stored(thread))?.pendingModel).toBe("org/beta");
 	});
 });

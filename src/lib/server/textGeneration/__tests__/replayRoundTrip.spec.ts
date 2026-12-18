@@ -103,6 +103,7 @@ vi.mock("$lib/server/mcp/tools", () => ({
 			get_weather: { fnName: "get_weather", server: "mock", tool: "get_weather" },
 			get_forecast: { fnName: "get_forecast", server: "mock", tool: "get_forecast" },
 		},
+		failed: [],
 	}),
 	resetMcpToolsCache: () => {},
 }));
