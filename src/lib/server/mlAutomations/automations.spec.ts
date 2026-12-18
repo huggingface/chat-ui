@@ -260,6 +260,54 @@ describe("hub webhook deliveries", () => {
 		});
 	});
 
+	it("starts one run when two deliveries arrive together", async () => {
+		const { automation } = await seed({ maxRunsPerDay: 1 });
+		rounds({ content: "Ran it." });
+
+		const results = await Promise.all([deliver(automation, "d1"), deliver(automation, "d2")]);
+		await Promise.all(results.map((result) => result.run));
+
+		expect(results.map((result) => result.status).sort()).toEqual([200, 202]);
+		expect(await collections.conversations.countDocuments({ automationId: automation._id })).toBe(
+			1
+		);
+		expect(
+			await collections.mlAutomationDeliveries.countDocuments({
+				automationId: automation._id,
+				status: "started",
+			})
+		).toBe(1);
+	});
+
+	it("counts a delivery that has no turn yet as a run still going", async () => {
+		const { automation } = await seed();
+		await collections.mlAutomationDeliveries.insertOne({
+			_id: `${automation._id.toHexString()}:d1`,
+			automationId: automation._id,
+			userId: automation.userId,
+			receivedAt: new Date(),
+			status: "started",
+			event: { action: "update", scope: "repo.content", repo: "alice/model" },
+		});
+
+		expect(await deliver(automation, "d2")).toMatchObject({
+			status: 200,
+			message: "A run from this automation is still going.",
+		});
+	});
+
+	it("bills the owner when the automation names nobody, whatever org their settings select", async () => {
+		const { automation } = await seed({ billTo: undefined });
+		rounds({ content: "Ran it." });
+
+		await (
+			await deliver(automation, "d1")
+		).run;
+
+		expect(mocks.create).toHaveBeenCalled();
+		expect(mocks.clients.at(-1)?.defaultHeaders?.["X-HF-Bill-To"]).toBeUndefined();
+	});
+
 	it("turns the automation off when its token can no longer be read", async () => {
 		const { automation } = await seed({ token: "enc.v1:unreadable" });
 		const result = await deliver(automation, "d1");

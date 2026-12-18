@@ -2,8 +2,10 @@ import { timingSafeEqual } from "node:crypto";
 import { ObjectId, MongoServerError } from "mongodb";
 import { collections } from "$lib/server/database";
 import { logger } from "$lib/server/logger";
+import { acquireLock, releaseLock } from "$lib/migrations/lock";
 import { openRunSession, sendTurn } from "$lib/server/mlRun";
 import type { MlAutomation, MlAutomationDelivery } from "$lib/types/MlAutomation";
+import type { TurnStatus } from "$lib/types/TurnState";
 import type { User } from "$lib/types/User";
 import { automationLocals, AutomationIdentityError, automationSessionId } from "./identity";
 import { automationPrompt, isRepoEvent, parseHubEvent, repoWebUrl, type HubEvent } from "./event";
@@ -18,6 +20,10 @@ export interface DeliveryResult {
 }
 
 const DAY_MS = 86_400_000;
+/** how long a started delivery may go without a turn before it stops counting as a run */
+const STARTING_MS = 120_000;
+const ADMISSION_WAIT_MS = 5_000;
+const ACTIVE: TurnStatus[] = ["running", "waiting", "awaiting_input"];
 
 function secretMatches(automation: MlAutomation, secret: string | null): boolean {
 	if (!secret) return false;
@@ -51,21 +57,49 @@ export async function receiveDelivery(opts: {
 		status: "started",
 		event: { action: event.event.action, scope: event.event.scope, repo: event.repo.name },
 	};
-	const skip = await skipReason(automation, event);
+	const admitted = isRepoEvent(event)
+		? await admit(automation, delivery)
+		: await record(delivery, "Only repo events start runs.");
+	if (admitted === "contended")
+		return { status: 503, message: "Another delivery is being handled. Try again." };
+	if (admitted === "duplicate") return { status: 200, message: "Already received." };
+	if (admitted) return { status: 200, message: admitted };
+	return startRun(automation, delivery, event);
+}
+
+/** returns why the delivery starts nothing, or undefined once it is recorded as started */
+async function record(delivery: MlAutomationDelivery, skip?: string): Promise<string | undefined> {
 	if (skip) Object.assign(delivery, { status: "skipped", reason: skip });
 	try {
 		await collections.mlAutomationDeliveries.insertOne(delivery);
 	} catch (err) {
-		if (err instanceof MongoServerError && err.code === 11000)
-			return { status: 200, message: "Already received." };
+		if (err instanceof MongoServerError && err.code === 11000) return "duplicate";
 		throw err;
 	}
-	if (skip) return { status: 200, message: skip };
-	return startRun(automation, delivery, event);
+	return skip;
 }
 
-async function skipReason(automation: MlAutomation, event: HubEvent): Promise<string | undefined> {
-	if (!isRepoEvent(event)) return "Only repo events start runs.";
+/** the limits are read and the delivery recorded under one lock, or two events at once would both pass */
+async function admit(
+	automation: MlAutomation,
+	delivery: MlAutomationDelivery
+): Promise<string | undefined> {
+	const key = `ml.automation.admission:${automation._id.toHexString()}`;
+	const deadline = Date.now() + ADMISSION_WAIT_MS;
+	let lock = await acquireLock(key);
+	while (!lock) {
+		if (Date.now() >= deadline) return "contended";
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		lock = await acquireLock(key);
+	}
+	try {
+		return await record(delivery, await skipReason(automation));
+	} finally {
+		await releaseLock(key, lock).catch(() => {});
+	}
+}
+
+async function skipReason(automation: MlAutomation): Promise<string | undefined> {
 	const started = await collections.mlAutomationDeliveries
 		.find(
 			{
@@ -73,7 +107,7 @@ async function skipReason(automation: MlAutomation, event: HubEvent): Promise<st
 				status: "started",
 				receivedAt: { $gt: new Date(Date.now() - DAY_MS) },
 			},
-			{ projection: { conversationId: 1 } }
+			{ projection: { conversationId: 1, receivedAt: 1 } }
 		)
 		.sort({ receivedAt: -1 })
 		.toArray();
@@ -82,16 +116,24 @@ async function skipReason(automation: MlAutomation, event: HubEvent): Promise<st
 	const conversationIds = started.flatMap((row) =>
 		row.conversationId ? [row.conversationId] : []
 	);
-	const busy =
-		conversationIds.length > 0 &&
-		(await collections.turnStates.findOne(
-			{
-				conversationId: { $in: conversationIds },
-				status: { $in: ["running", "waiting", "awaiting_input"] },
-			},
-			{ projection: { _id: 1 } }
-		));
-	return busy ? "A run from this automation is still going." : undefined;
+	const turns =
+		conversationIds.length > 0
+			? await collections.turnStates
+					.find(
+						{ conversationId: { $in: conversationIds } },
+						{ projection: { conversationId: 1, status: 1 } }
+					)
+					.toArray()
+			: [];
+	const going = turns.some((turn) => ACTIVE.includes(turn.status));
+	// the turn is recorded a moment after the delivery, a run in that gap is going too
+	const withTurn = new Set(turns.map((turn) => turn.conversationId.toHexString()));
+	const starting = started.some(
+		(row) =>
+			row.receivedAt.getTime() > Date.now() - STARTING_MS &&
+			!(row.conversationId && withTurn.has(row.conversationId.toHexString()))
+	);
+	return going || starting ? "A run from this automation is still going." : undefined;
 }
 
 async function startRun(
