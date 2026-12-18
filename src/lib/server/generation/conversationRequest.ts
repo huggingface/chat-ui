@@ -20,6 +20,8 @@ import { convertLegacyConversation } from "$lib/utils/tree/convertLegacyConversa
 import { isMessageId } from "$lib/utils/tree/isMessageId";
 import { acceptTrackioViews } from "$lib/server/trackioViews";
 import { MAX_VIEWS_PER_MESSAGE } from "$lib/utils/trackioView";
+import { MAX_QUOTES_PER_MESSAGE } from "$lib/utils/paper";
+import { acceptPaperQuotes } from "$lib/server/papers/quotes";
 import { buildSubtree } from "$lib/utils/tree/buildSubtree.js";
 import { addChildren } from "$lib/utils/tree/addChildren.js";
 import { addSibling } from "$lib/utils/tree/addSibling.js";
@@ -42,6 +44,7 @@ import { restoreRunningShape } from "$lib/utils/messageShape";
 import { applyUpdateToMessage } from "$lib/server/generation/applyUpdate";
 import { AbortRegistry } from "$lib/server/abortRegistry";
 import { createGenerationWriter, type GenerationWriter } from "$lib/server/generation/writer";
+import { isDocumentTooLarge, TOO_LARGE_ERROR } from "$lib/server/generation/documentTooLarge";
 import { turnEnded, turnRunning } from "$lib/server/generation/turnState";
 import { clampStoppedContent } from "$lib/server/stopTruncation";
 import { MetricsServer } from "$lib/server/metrics";
@@ -171,9 +174,9 @@ export async function generateConversationResponse({
 	}
 
 	// fetch the model
-	const model = models.find((m) => m.id === conv.model);
+	const storedModel = models.find((m) => m.id === conv.model);
 
-	if (!model) {
+	if (!storedModel) {
 		error(410, "Model not available anymore");
 	}
 
@@ -196,6 +199,7 @@ export async function generateConversationResponse({
 		selectedMcpServers,
 		timezone,
 		dashboardViews: rawDashboardViews,
+		paperQuotes: rawPaperQuotes,
 	} = z
 		.object({
 			id: z.string().uuid().refine(isMessageId).optional(), // parent message id to append to for a normal message, or the message id for a retry/continue
@@ -228,6 +232,7 @@ export async function generateConversationResponse({
 				.default([]),
 			timezone: z.optional(z.string()),
 			dashboardViews: z.optional(z.array(z.unknown()).max(MAX_VIEWS_PER_MESSAGE)),
+			paperQuotes: z.optional(z.array(z.unknown()).max(MAX_QUOTES_PER_MESSAGE)),
 			files: z.optional(
 				z.array(
 					z.object({
@@ -306,6 +311,7 @@ export async function generateConversationResponse({
 		(files) => [...files, ...hashFiles]
 	);
 	const dashboardViews = acceptTrackioViews(rawDashboardViews, conv.messages);
+	const paperQuotes = await acceptPaperQuotes(rawPaperQuotes, conv._id);
 
 	// a racing send and a queued start would each save the whole messages array over the other
 	const guardTurnStart =
@@ -331,6 +337,19 @@ export async function generateConversationResponse({
 		if (!claim) error(409, TURN_BUSY_MESSAGE);
 		releaseTurnStart = claim.release;
 	}
+
+	// Under the turn start claim, so the switch never lands on a turn that is running. An answered
+	// question continues the task that asked it, on the model that task started with.
+	if (conv.pendingModel && !resumeElicitationId) {
+		try {
+			const { applyPendingModel } = await import("$lib/server/conversationSettings");
+			await applyPendingModel(conv);
+		} catch (err) {
+			await releaseTurnStart?.();
+			throw err;
+		}
+	}
+	const model = models.find((m) => m.id === conv.model) ?? storedModel;
 
 	// Asks exist only in ML Assistant conversations, so nothing else pays for the lookup.
 	if (!resumeElicitationId && isMlAssistantConversation(conv)) {
@@ -394,6 +413,9 @@ export async function generateConversationResponse({
 					...(messageToRetry.dashboardViews?.length
 						? { dashboardViews: messageToRetry.dashboardViews }
 						: {}),
+					...(messageToRetry.paperQuotes?.length
+						? { paperQuotes: messageToRetry.paperQuotes }
+						: {}),
 					createdAt: new Date(),
 					updatedAt: new Date(),
 				},
@@ -431,6 +453,7 @@ export async function generateConversationResponse({
 				content: newPrompt ?? "",
 				files: uploadedFiles,
 				...(dashboardViews.length ? { dashboardViews } : {}),
+				...(paperQuotes.length ? { paperQuotes } : {}),
 				createdAt: new Date(),
 				updatedAt: new Date(),
 			},
@@ -880,12 +903,37 @@ export async function generateConversationResponse({
 			});
 			if (endedUpdate) await update(endedUpdate);
 
-			await persistConversation();
-			await writer.finish({
-				status: hasError ? "error" : abortedByUser ? "interrupted" : "completed",
-			});
-			clearInterval(abortMarkerWatcher);
-			abortRegistry.unregister(conversationKey, ctrl);
+			// The run's timers must stop however the final save goes: before this, a
+			// save MongoDB refused left the writer materialising onto the oversized
+			// conversation every few seconds, and its heartbeat kept the run looking
+			// alive to the reaper, until the process restarted.
+			let saveError: unknown;
+			try {
+				await persistConversation();
+			} catch (err) {
+				saveError = err;
+				hasError = true;
+				if (isDocumentTooLarge(err)) {
+					logger.error(
+						{ err, conversationId: conversationKey },
+						"Conversation too large to save; ending the turn"
+					);
+					await update({
+						type: MessageUpdateType.Status,
+						status: MessageUpdateStatus.Error,
+						message: TOO_LARGE_ERROR,
+					}).catch(() => {});
+				}
+			}
+			try {
+				await writer.finish({
+					status: hasError ? "error" : abortedByUser ? "interrupted" : "completed",
+				});
+			} finally {
+				clearInterval(abortMarkerWatcher);
+				abortRegistry.unregister(conversationKey, ctrl);
+			}
+			if (saveError && !isDocumentTooLarge(saveError)) throw saveError;
 			if (endedUpdate && isMlAssistantConversation(conv)) {
 				const { kickQueuedTurn } = await import("$lib/server/queuedInputs/drain");
 				kickQueuedTurn(convId);

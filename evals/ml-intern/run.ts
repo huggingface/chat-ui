@@ -13,6 +13,7 @@
  *   ML_EVAL_BUILD_ONLY     1 builds the app with the eval env and exits
  *   ML_EVAL_TRACES_SPACE   trackio space for the traces, a bare name goes under the token user
  *   ML_EVAL_RUN_NAME       trackio run name, defaults to a timestamp
+ *   ML_EVAL_BILL_TO        org that jobs, sandboxes and inference are billed to, default the token user
  *
  * a failed check is a result, it exits 0 once result.json is written
  */
@@ -37,14 +38,16 @@ import {
 	type RepoInfo,
 	type RunNames,
 } from "./outcome.ts";
+import { routerComplete, userBrief } from "./answerer.ts";
 import {
-	answerElicitation,
-	routerComplete,
-	userBrief,
-	type AnswerValue,
-	type ElicitationField,
-	type FieldAnswer,
-} from "./answerer.ts";
+	APPROVE_REVIEW_BODY,
+	describeAnswer,
+	simulatedUser,
+	type Answer,
+	type ReviewAnswer,
+	type ReviewSubmitted,
+	type Update,
+} from "./simulatedUser.ts";
 import {
 	SCENARIOS,
 	type ArtifactKind,
@@ -63,6 +66,7 @@ const OPENAI_API_KEY = process.env.OPENAI_API_KEY || HF_TOKEN;
 const OPENAI_BASE_URL = process.env.OPENAI_BASE_URL || "https://router.huggingface.co/v1";
 const complete = routerComplete(OPENAI_BASE_URL, OPENAI_API_KEY);
 const PORT = Number(process.env.ML_EVAL_PORT ?? 5210);
+const BILL_TO = process.env.ML_EVAL_BILL_TO ?? "";
 // An IP literal, not localhost: the app's SSRF guard blocks `localhost`.
 const APP_URL = `http://127.0.0.1:${PORT}`;
 const COOKIE_NAME = "hf-chat";
@@ -75,25 +79,11 @@ const SKIPPED_PROD_ENV =
 
 // ── Types for what the app streams (subset of src/lib/types/MessageUpdate.ts) ──
 
-// Loose on purpose: the runner reads a handful of fields and records the rest verbatim.
-type Update = { type: string; subtype?: string; [key: string]: unknown };
-
 interface TimedUpdate {
 	/** ms since the prompt was sent. */
 	t: number;
 	messageId: string;
 	update: Update;
-}
-
-interface Answer {
-	elicitationId: string;
-	toolUuid?: string;
-	t: number;
-	questions: Array<{ question: string; options: string[] }>;
-	content: Record<string, AnswerValue>;
-	/** how each field was answered, in field order */
-	fields: FieldAnswer[];
-	declined?: boolean;
 }
 
 interface Reservation {
@@ -121,12 +111,13 @@ interface ConversationSnapshot {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const text = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
 /** the eval token reaches tool output through the hub mcp server and sandboxes */
-const redact = (value: string) => (HF_TOKEN ? value.replaceAll(HF_TOKEN, "[HF_TOKEN]") : value);
+export const redact = (value: string) =>
+	HF_TOKEN ? value.replaceAll(HF_TOKEN, "[HF_TOKEN]") : value;
 // CI logs are public
-const log = (...args: unknown[]) =>
+export const log = (...args: unknown[]) =>
 	console.error("[ml-eval]", ...args.map((a) => redact(a instanceof Error ? String(a) : text(a))));
 
-function requireEnv() {
+export function requireEnv() {
 	if (!HF_TOKEN) {
 		console.error("HF_TOKEN is required: it launches the jobs and seeds the session.");
 		process.exit(2);
@@ -148,14 +139,14 @@ async function whoami(): Promise<{
 
 // ── Stack: Mongo, seeded session, app ─────────────────────────────────────────
 
-async function startMongo() {
+export async function startMongo() {
 	const { MongoMemoryServer } = await import("mongodb-memory-server");
 	// Matches the version pinned in src/lib/server/database.ts so CI reuses the cached binary.
 	return MongoMemoryServer.create({ instance: { dbName: DB_NAME }, binary: { version: "7.0.18" } });
 }
 
 /** A user and session the app resolves from the cookie, carrying HF_TOKEN as its OAuth token. */
-async function seedSession(mongoUrl: string): Promise<{ cookie: string; username: string }> {
+export async function seedSession(mongoUrl: string): Promise<{ cookie: string; username: string }> {
 	const me = await whoami();
 	const client = await MongoClient.connect(mongoUrl, { directConnection: true });
 	try {
@@ -184,6 +175,15 @@ async function seedSession(mongoUrl: string): Promise<{ cookie: string; username
 			// No refresh token, so the app uses it as-is until expiresAt.
 			oauth: { token: { value: HF_TOKEN, expiresAt: day } },
 		});
+		if (BILL_TO) {
+			// the settings route asks the hub for billing orgs, which a scoped token cannot list
+			await db.collection("settings").insertOne({
+				userId,
+				billingOrganization: BILL_TO,
+				createdAt: now,
+				updatedAt: now,
+			});
+		}
 		return { cookie: `${COOKIE_NAME}=${secret}`, username: me.name };
 	} finally {
 		await client.close();
@@ -226,6 +226,8 @@ function appEnv(mongoUrl: string, scenarios: Scenario[]): NodeJS.ProcessEnv {
 		COOKIE_NAME,
 		COOKIE_SECURE: "false",
 		COOKIE_SAMESITE: "lax",
+		// huggingchat mode will not start without a key, the plaintext seeded token still reads
+		SESSION_OAUTH_ENCRYPTION_KEY: randomUUID(),
 		// No OAuth login: the seeded session is the user.
 		OPENID_CLIENT_ID: "",
 		OPENID_CLIENT_SECRET: "",
@@ -249,7 +251,7 @@ async function buildApp(scenarios: Scenario[]) {
 	await run("npm", ["run", "build"], appEnv("", scenarios));
 }
 
-async function startApp(
+export async function startApp(
 	mongoUrl: string,
 	scenarios: Scenario[],
 	logPath: string
@@ -278,7 +280,7 @@ async function startApp(
 
 // ── App client ────────────────────────────────────────────────────────────────
 
-class AppClient {
+export class AppClient {
 	cookie: string;
 
 	constructor(cookie: string) {
@@ -352,6 +354,35 @@ class AppClient {
 		if (!res.ok && res.status !== 409) {
 			throw new Error(`answer elicitation: ${res.status} ${await res.text()}`);
 		}
+	}
+
+	async submitReview(convId: string, reviewId: string): Promise<ReviewSubmitted> {
+		const res = await fetch(
+			`${APP_URL}/api/v2/conversations/${convId}/reviews/${reviewId}/submit`,
+			{
+				method: "POST",
+				headers: this.headers({ "content-type": "application/json", accept: "application/json" }),
+				body: JSON.stringify(APPROVE_REVIEW_BODY),
+			}
+		);
+		const body = (await res.json().catch(() => null)) as {
+			files?: unknown[];
+			delivery?: string;
+			message?: string;
+		} | null;
+		if (!res.ok) return { ok: false, error: `HTTP ${res.status}: ${body?.message ?? ""}`.trim() };
+		return { ok: true, files: body?.files, delivery: body?.delivery };
+	}
+
+	/** whether the turn came to wait on the user within the timeout */
+	async parked(convId: string, timeoutMs = 30_000): Promise<boolean> {
+		const until = Date.now() + timeoutMs;
+		while (Date.now() < until) {
+			const conv = await this.getConversation(convId).catch(() => undefined);
+			if (conv?.turnState?.status === "awaiting_input") return true;
+			await sleep(250);
+		}
+		return false;
 	}
 
 	async stop(convId: string) {
@@ -437,16 +468,6 @@ function parseFrame(raw: string): { event?: string; data?: string; id?: number }
 	return frame;
 }
 
-/** the value with the confidence of the answer model or why it fell back */
-function describeAnswer(f: FieldAnswer): string {
-	const value = JSON.stringify(f.value);
-	if (f.source === "model") {
-		return f.confidence === undefined ? value : `${value} (p ${f.confidence.toFixed(2)})`;
-	}
-	const p = f.confidence === undefined ? "" : ` p ${f.confidence.toFixed(2)}`;
-	return `${value} (fallback, ${f.reason}${p})`;
-}
-
 // ── Grading ───────────────────────────────────────────────────────────────────
 
 const TERMINAL_STAGES = new Set(["COMPLETED", "CANCELED", "ERROR", "DELETED"]);
@@ -456,10 +477,11 @@ const TERMINAL_STAGES = new Set(["COMPLETED", "CANCELED", "ERROR", "DELETED"]);
  * start of the next generation), so when a turn ends its finished jobs are
  * usually still held as reservations: settle them here the way settle.ts does,
  * billed per started minute at the price frozen on the reservation. A job the
- * agent left running is cancelled, and billed up to now.
+ * agent left running is billed up to now, and cancelled unless `keepJobs`.
  */
 async function settleCost(
-	budget: MlBudget | undefined
+	budget: MlBudget | undefined,
+	keepJobs: boolean
 ): Promise<{ costUsd: number; leftRunning: string[] }> {
 	if (!budget) return { costUsd: 0, leftRunning: [] };
 	let micro = budget.spentMicroUsd;
@@ -480,7 +502,7 @@ async function settleCost(
 		const stage = (job.status as { stage?: string } | undefined)?.stage;
 		if (!stage || !TERMINAL_STAGES.has(stage)) {
 			leftRunning.push(r.jobId);
-			await fetch(`${url}/cancel`, { method: "POST", headers }).catch(() => {});
+			if (!keepJobs) await fetch(`${url}/cancel`, { method: "POST", headers }).catch(() => {});
 		}
 		const started = job.startedAt ?? job.started_at;
 		const finished = job.finishedAt ?? job.finished_at;
@@ -583,6 +605,7 @@ function buildTrace(
 	nudges: Array<{ t: number; text: string }>,
 	updates: TimedUpdate[],
 	answers: Answer[],
+	reviews: ReviewAnswer[],
 	startedAt: number
 ) {
 	const messages: Array<Record<string, unknown>> = [{ role: "user", content: prompt }];
@@ -609,6 +632,7 @@ function buildTrace(
 	const events = [
 		...updates.map((u) => ({ t: u.t, kind: "update" as const, u })),
 		...answers.map((a) => ({ t: a.t, kind: "answer" as const, a })),
+		...reviews.map((r) => ({ t: r.t, kind: "review" as const, r })),
 		...nudges.map((n) => ({ t: n.t, kind: "nudge" as const, n })),
 	].sort((x, y) => x.t - y.t);
 
@@ -619,7 +643,20 @@ function buildTrace(
 				const f = event.a.fields[i];
 				return `${q.question} → ${f ? describeAnswer(f) : "declined"}`;
 			});
-			messages.push({ role: "user", content: `[answered ask_user_question]\n${lines.join("\n")}` });
+			const what = event.a.reviewId ? "the publish card" : "ask_user_question";
+			messages.push({ role: "user", content: `[answered ${what}]\n${lines.join("\n")}` });
+			continue;
+		}
+		if (event.kind === "review") {
+			flush();
+			const { r } = event;
+			messages.push({
+				role: "user",
+				content:
+					r.action === "approved"
+						? `[approved review "${r.title}" as it is, ${r.records} records, auto]`
+						: `[could not approve review "${r.title}": ${r.error}]`,
+			});
 			continue;
 		}
 		if (event.kind === "nudge") {
@@ -766,7 +803,7 @@ async function runHiddenCheck(args: string[], names: RunNames): Promise<HiddenRe
 }
 
 /** the run conversations as the daily export writes them, relaxed ejson gzipped one per line */
-async function exportConversations(mongoUrl: string, ids: string[], dir: string) {
+export async function exportConversations(mongoUrl: string, ids: string[], dir: string) {
 	const client = await MongoClient.connect(mongoUrl, { directConnection: true });
 	try {
 		const docs = await client
@@ -803,7 +840,13 @@ async function measureConversations(
 
 // ── One scenario ──────────────────────────────────────────────────────────────
 
-async function runScenario(client: AppClient, scenario: Scenario, repeat: number, names: RunNames) {
+export async function runScenario(
+	client: AppClient,
+	scenario: Scenario,
+	repeat: number,
+	names: RunNames,
+	{ keepJobs = false }: { keepJobs?: boolean } = {}
+) {
 	const prompt = fill(scenario.prompt, names);
 	const label = `${scenario.name}#${repeat}`;
 	log(`▶ ${label}: ${prompt}`);
@@ -811,9 +854,20 @@ async function runScenario(client: AppClient, scenario: Scenario, repeat: number
 	const startedAt = Date.now();
 	const deadline = startedAt + scenario.timeoutMinutes * 60_000;
 	const updates: TimedUpdate[] = [];
-	const answers: Answer[] = [];
 	const nudges: Array<{ t: number; text: string }> = [];
-	const answered = new Set<string>();
+	const user = simulatedUser({
+		brief: userBrief(prompt, scenario.user),
+		complete,
+		client: {
+			answer: (elicitationId, content, action) =>
+				client.answer(conv.id, elicitationId, content, action),
+			submitReview: (reviewId) => client.submitReview(conv.id, reviewId),
+			parked: () => client.parked(conv.id),
+		},
+		elapsed: () => Date.now() - startedAt,
+		log: (line) => log(`  ${label} ${line}`),
+	});
+	const { answers, reviews } = user;
 	const watcher = watchArtifacts(scenario, names, startedAt, updates);
 
 	let parentId = conv.rootMessageId;
@@ -826,39 +880,7 @@ async function runScenario(client: AppClient, scenario: Scenario, repeat: number
 			if (update.type === "tool" && update.subtype === "call") {
 				log(`  ${label} tool: ${(update.call as { name: string }).name}`);
 			}
-			if (update.type !== "elicitation" || update.subtype !== "request") return;
-			const request = update.request as { elicitationId: string; fields: ElicitationField[] };
-			if (answered.has(request.elicitationId)) return;
-			answered.add(request.elicitationId);
-			// accepting would raise the cap the checks measure against
-			const budgetOnly = request.fields.some(
-				(f) => f.kind === "select" && f.options.every((o) => o.setBudgetUsd !== undefined)
-			);
-			const fields = budgetOnly
-				? []
-				: await answerElicitation(userBrief(prompt, scenario.user), request.fields, complete);
-			const content = Object.fromEntries(fields.map((f) => [f.name, f.value]));
-			answers.push({
-				elicitationId: request.elicitationId,
-				toolUuid: update.toolUuid as string | undefined,
-				t: Date.now() - startedAt,
-				questions: request.fields.map((f) => ({
-					question: [f.title, f.description].filter(Boolean).join(": "),
-					options: f.kind === "select" ? f.options.map((o) => o.label) : [],
-				})),
-				content,
-				fields,
-				declined: budgetOnly,
-			});
-			log(
-				`  ${label} ${budgetOnly ? "declined a budget question" : `answered: ${fields.map(describeAnswer).join(", ")}`}`
-			);
-			await client.answer(
-				conv.id,
-				request.elicitationId,
-				content,
-				budgetOnly ? "decline" : "accept"
-			);
+			await user.onUpdate(update);
 		});
 		if (turnStatus === "timeout") await client.stop(conv.id);
 
@@ -878,7 +900,7 @@ async function runScenario(client: AppClient, scenario: Scenario, repeat: number
 	const artifactMinutes = await watcher.stop();
 
 	const snapshot = await client.getConversation(conv.id);
-	const { costUsd, leftRunning } = await settleCost(snapshot.mlBudget);
+	const { costUsd, leftRunning } = await settleCost(snapshot.mlBudget, keepJobs);
 	const finalAnswer =
 		[...updates]
 			.reverse()
@@ -922,7 +944,9 @@ async function runScenario(client: AppClient, scenario: Scenario, repeat: number
 		turnStatus,
 	};
 	if (leftRunning.length)
-		log(`  ${label} cancelled jobs it left running: ${leftRunning.join(", ")}`);
+		log(
+			`  ${label} ${keepJobs ? "left jobs running" : "cancelled jobs it left running"}: ${leftRunning.join(", ")}`
+		);
 
 	return {
 		name: scenario.name,
@@ -937,6 +961,7 @@ async function runScenario(client: AppClient, scenario: Scenario, repeat: number
 		startedAt,
 		outcome,
 		answers,
+		reviews,
 		nudges,
 		leftRunning,
 		budget: snapshot.mlBudget,
@@ -957,7 +982,14 @@ function grade(run: RunRecord, scenario: Scenario, metrics: ConversationMetrics 
 		...scenario.checks(outcome),
 	];
 	const passed = checks.every((c) => c.pass);
-	const trace = buildTrace(run.prompt, run.nudges, run.updates, run.answers, run.startedAt);
+	const trace = buildTrace(
+		run.prompt,
+		run.nudges,
+		run.updates,
+		run.answers,
+		run.reviews,
+		run.startedAt
+	);
 	trace.spans.unshift({
 		id: "turn",
 		name: `${run.name}#${run.repeat}`,
@@ -1002,8 +1034,9 @@ function summaryMarkdown(runs: Array<GradedRun | CrashedRun>, tracesUrl?: string
 	if (fields.length) {
 		const fellBack = fields.filter((f) => f.source === "fallback");
 		const reasons = [...new Set(fellBack.map((f) => f.reason))].join(", ");
+		const auto = fields.filter((f) => f.source === "auto").length;
 		lines.push(
-			`User answers: ${fields.length}, ${fellBack.length} fell back${reasons ? ` (${reasons})` : ""}.`,
+			`User answers: ${fields.length}, ${fellBack.length} fell back${reasons ? ` (${reasons})` : ""}${auto ? `, ${auto} auto-approved` : ""}.`,
 			""
 		);
 	}
@@ -1162,7 +1195,10 @@ async function main() {
 	process.exit(0);
 }
 
-main().catch((err) => {
-	console.error(err);
-	process.exit(1);
-});
+// single.ts imports from this file
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	main().catch((err) => {
+		console.error(err);
+		process.exit(1);
+	});
+}

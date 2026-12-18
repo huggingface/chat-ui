@@ -188,6 +188,23 @@ describe("Slack owner's saved MCP selection", () => {
 		expect(restored.locals.user?._id).toEqual(user._id);
 		expect(await savedSlackSelection(park, restored.locals, false)).toBeUndefined();
 	});
+	it("reports a selection saved under a rotated key as unsaved, so the browser writes it again", async () => {
+		const { user } = await createTestUser();
+		await connectSlack(user._id);
+		await optInAndSave(user._id, selection);
+		const { encryptSecret } = await import("$lib/server/mcp/oauth/encryption");
+		expect(await mcpSyncStatus(user._id)).toEqual({ saved: true });
+		// same shape as a real row whose key was rotated: well-formed, fails authentication
+		const [prefix, body] = encryptSecret("x").split(":");
+		await collections.mcpSelections.updateOne(
+			{ _id: user._id },
+			{ $set: { encryptedSelection: `${prefix}:${body.slice(0, -4)}AAAA` } }
+		);
+		expect(await loadMcpSelection(user._id)).toEqual({ status: "unavailable" });
+		expect(await mcpSyncStatus(user._id)).toEqual({ saved: false });
+		expect(await saveMcpSelection(user._id, selection)).toBe(true);
+		expect(await loadMcpSelection(user._id)).toEqual({ status: "ok", selection });
+	});
 	it("hides the opt-in and refuses plaintext persistence without an encryption key", async () => {
 		mocks.key = "";
 		const userId = new ObjectId();

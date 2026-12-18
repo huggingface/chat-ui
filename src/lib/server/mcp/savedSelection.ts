@@ -55,7 +55,17 @@ export async function mcpSyncStatus(userId: ObjectId) {
 		collections.slackConnections.findOne({ userId }, { projection: { _id: 1 } }),
 	]);
 	if (!saved || !connection) return null;
-	return { saved: Boolean(saved.encryptedSelection) };
+	// An unreadable selection counts as unsaved, or the browser would never write over it.
+	return { saved: Boolean(readSelection(saved.encryptedSelection)) };
+}
+
+function readSelection(encrypted: string | undefined): McpSelection | undefined {
+	if (!encrypted) return undefined;
+	try {
+		return mcpSelectionSchema.parse(JSON.parse(decryptSecret(encrypted)));
+	} catch {
+		return undefined;
+	}
 }
 
 export async function setMcpSyncEnabled(userId: ObjectId, enabled: boolean) {
@@ -89,13 +99,10 @@ export async function loadMcpSelection(userId: ObjectId): Promise<LoadedMcpSelec
 	if (!saved?.encryptedSelection) return { status: "none" };
 	// A rotated or missing key decrypts to "". Callers then run with preset tools only,
 	// never with stale credentials or someone else's selection.
-	try {
-		const selection = mcpSelectionSchema.parse(JSON.parse(decryptSecret(saved.encryptedSelection)));
-		return { status: "ok", selection };
-	} catch {
-		logger.warn({ userId: userId.toString() }, "[mcp] saved MCP selection could not be read");
-		return { status: "unavailable" };
-	}
+	const selection = readSelection(saved.encryptedSelection);
+	if (selection) return { status: "ok", selection };
+	logger.warn({ userId: userId.toString() }, "[mcp] saved MCP selection could not be read");
+	return { status: "unavailable" };
 }
 
 /** The shape conversationRequest attaches to locals.mcp. */

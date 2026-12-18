@@ -7,9 +7,11 @@ vi.mock("$lib/server/config", () => ({ config: { EXA_API_KEY: "exa-secret-key" }
 
 // In-memory MCP servers keyed by URL: each listTools call is recorded so tests
 // can assert exactly which servers were (re-)listed vs served from the cache.
+// an array answers one call per element and repeats its last, hang never answers
+type MockResponse = { tools: unknown[] } | Error | "hang";
 const mcpMock = vi.hoisted(() => ({
 	listToolsCalls: [] as string[],
-	responses: new Map<string, { tools: unknown[] } | Error>(),
+	responses: new Map<string, MockResponse | MockResponse[]>(),
 }));
 
 vi.mock("@modelcontextprotocol/client", () => ({
@@ -22,9 +24,15 @@ vi.mock("@modelcontextprotocol/client", () => ({
 		}
 		async listTools() {
 			mcpMock.listToolsCalls.push(this.url);
-			const response = mcpMock.responses.get(this.url);
+			const scripted = mcpMock.responses.get(this.url);
+			const response = Array.isArray(scripted)
+				? scripted.length > 1
+					? scripted.shift()
+					: scripted[0]
+				: scripted;
 			if (!response) return { tools: [] };
 			if (response instanceof Error) throw response;
+			if (response === "hang") return new Promise<never>(() => {});
 			return response;
 		}
 		async close() {}
@@ -245,22 +253,6 @@ describe("getOpenAiToolsForMcp per-server cache", () => {
 		expect(mcpMock.listToolsCalls).toEqual([SERVER_A.url, SERVER_A.url]);
 	});
 
-	it("does not cache a failed listing and retries it on the next request", async () => {
-		mcpMock.responses.set(SERVER_A.url, new Error("boom"));
-		mcpMock.responses.set(SERVER_B.url, { tools: [fetchTool] });
-
-		const first = await getOpenAiToolsForMcp([SERVER_A, SERVER_B]);
-		expect(first.tools.map((t) => t.function.name)).toEqual(["fetch_page"]);
-
-		mcpMock.responses.set(SERVER_A.url, { tools: [searchTool] });
-		const second = await getOpenAiToolsForMcp([SERVER_A, SERVER_B]);
-
-		expect(second.tools.map((t) => t.function.name)).toEqual(["search", "fetch_page"]);
-		// A listed twice (failure not cached), B listed once (success cached)
-		expect(mcpMock.listToolsCalls.filter((u) => u === SERVER_A.url)).toHaveLength(2);
-		expect(mcpMock.listToolsCalls.filter((u) => u === SERVER_B.url)).toHaveLength(1);
-	});
-
 	it("keys entries by headers so per-user auth does not share a cache entry", async () => {
 		mcpMock.responses.set(SERVER_A.url, { tools: [searchTool] });
 		const asUser1 = { ...SERVER_A, headers: { Authorization: "Bearer hf_user1" } };
@@ -292,6 +284,137 @@ describe("getOpenAiToolsForMcp per-server cache", () => {
 		expect(tools.map((t) => t.function.name)).toEqual(["search", "search_Server_B"]);
 		expect(mapping.search.server).toBe("Server A");
 		expect(mapping.search_Server_B.server).toBe("Server B");
+	});
+});
+
+describe("getOpenAiToolsForMcp failed listings", () => {
+	const listingsOf = (server: McpServerConfig) =>
+		mcpMock.listToolsCalls.filter((url) => url === server.url).length;
+
+	beforeEach(() => {
+		resetMcpToolsCache();
+		mcpMock.listToolsCalls.length = 0;
+		mcpMock.responses.clear();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	it("retries a failed listing once and caches the tools it then gets", async () => {
+		const warn = vi.spyOn(logger, "warn");
+		mcpMock.responses.set(SERVER_A.url, [new Error("boom"), { tools: [searchTool] }]);
+
+		const first = await getOpenAiToolsForMcp([SERVER_A]);
+		await getOpenAiToolsForMcp([SERVER_A]);
+
+		expect(first.tools.map((t) => t.function.name)).toEqual(["search"]);
+		expect(first.failed).toEqual([]);
+		expect(listingsOf(SERVER_A)).toBe(2);
+		expect(warn).not.toHaveBeenCalled();
+	});
+
+	it("reports the server that failed twice and keeps the others' tools", async () => {
+		mcpMock.responses.set(SERVER_A.url, new Error("boom"));
+		mcpMock.responses.set(SERVER_B.url, { tools: [fetchTool] });
+
+		const { tools, failed } = await getOpenAiToolsForMcp([SERVER_A, SERVER_B]);
+
+		expect(tools.map((t) => t.function.name)).toEqual(["fetch_page"]);
+		expect(failed).toEqual(["Server A"]);
+		expect(listingsOf(SERVER_A)).toBe(2);
+		expect(listingsOf(SERVER_B)).toBe(1);
+	});
+
+	it("warns with the server and the error class, never the message, URL or headers", async () => {
+		const warn = vi.spyOn(logger, "warn");
+		const server: McpServerConfig = {
+			name: "Hugging Face",
+			url: "https://hub.example/mcp?key=url-secret",
+			headers: { Authorization: "Bearer hf_header_secret" },
+		};
+		class GatewayError extends Error {
+			override name = "GatewayError";
+			code = "ECONNRESET";
+		}
+		mcpMock.responses.set(
+			server.url,
+			new GatewayError(`POST ${server.url} failed with Bearer hf_header_secret`)
+		);
+
+		await getOpenAiToolsForMcp([server]);
+
+		expect(warn).toHaveBeenCalledTimes(1);
+		expect(warn.mock.calls[0][0]).toMatchObject({
+			server: "Hugging Face",
+			errorClass: "GatewayError",
+			code: "ECONNRESET",
+		});
+		const logged = JSON.stringify(warn.mock.calls);
+		expect(logged).not.toContain("url-secret");
+		expect(logged).not.toContain("hf_header_secret");
+	});
+
+	it("remembers a failure briefly instead of listing again on every request", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-12-14T21:36:00Z"));
+		const warn = vi.spyOn(logger, "warn");
+		mcpMock.responses.set(SERVER_A.url, new Error("boom"));
+
+		await getOpenAiToolsForMcp([SERVER_A]);
+		mcpMock.responses.set(SERVER_A.url, { tools: [searchTool] });
+		const during = await getOpenAiToolsForMcp([SERVER_A]);
+
+		expect(during.tools).toEqual([]);
+		expect(during.failed).toEqual(["Server A"]);
+		expect(listingsOf(SERVER_A)).toBe(2);
+		expect(warn).toHaveBeenCalledTimes(1);
+
+		vi.setSystemTime(new Date("2026-12-14T21:36:31Z"));
+		const after = await getOpenAiToolsForMcp([SERVER_A]);
+
+		expect(after.tools.map((t) => t.function.name)).toEqual(["search"]);
+		expect(after.failed).toEqual([]);
+		expect(listingsOf(SERVER_A)).toBe(3);
+	});
+
+	it("gives up on a server that never answers at the deadline, without a second attempt", async () => {
+		vi.useFakeTimers();
+		const warn = vi.spyOn(logger, "warn");
+		mcpMock.responses.set(SERVER_A.url, "hang");
+		mcpMock.responses.set(SERVER_B.url, { tools: [fetchTool] });
+
+		const pending = getOpenAiToolsForMcp([SERVER_A, SERVER_B]);
+		await vi.advanceTimersByTimeAsync(30_000);
+		const { tools, failed } = await pending;
+
+		expect(tools.map((t) => t.function.name)).toEqual(["fetch_page"]);
+		expect(failed).toEqual(["Server A"]);
+		expect(listingsOf(SERVER_A)).toBe(1);
+		expect(warn.mock.calls[0][0]).toMatchObject({
+			server: "Server A",
+			errorClass: "McpListTimeoutError",
+		});
+
+		const next = await getOpenAiToolsForMcp([SERVER_A]);
+		expect(next.failed).toEqual(["Server A"]);
+		expect(listingsOf(SERVER_A)).toBe(1);
+	});
+
+	it("neither warns nor remembers when the caller stopped the turn", async () => {
+		const warn = vi.spyOn(logger, "warn");
+		const stop = new AbortController();
+		mcpMock.responses.set(SERVER_A.url, "hang");
+
+		const pending = getOpenAiToolsForMcp([SERVER_A], { signal: stop.signal });
+		stop.abort();
+		await pending;
+		mcpMock.responses.set(SERVER_A.url, { tools: [searchTool] });
+		const next = await getOpenAiToolsForMcp([SERVER_A]);
+
+		expect(warn).not.toHaveBeenCalled();
+		expect(next.tools.map((t) => t.function.name)).toEqual(["search"]);
 	});
 });
 
@@ -411,6 +534,7 @@ describe("getOpenAiToolsForMcp logging", () => {
 
 	it("never logs the injected Exa key", async () => {
 		const debug = vi.spyOn(logger, "debug");
+		const warn = vi.spyOn(logger, "warn");
 		const ok: McpServerConfig = {
 			name: "exa",
 			url: "https://mcp.exa.ai/mcp?exaApiKey=exa-secret-key",
@@ -427,5 +551,7 @@ describe("getOpenAiToolsForMcp logging", () => {
 		const logged = JSON.stringify(debug.mock.calls);
 		expect(logged).toContain("[redacted]");
 		expect(logged).not.toContain("exa-secret-key");
+		expect(warn).toHaveBeenCalledTimes(1);
+		expect(JSON.stringify(warn.mock.calls)).not.toContain("exa-secret-key");
 	});
 });

@@ -85,9 +85,18 @@ export async function handleRequest({ event, resolve }: HandleInput): Promise<Re
 			// like %c0%af used by path-traversal scanners) before any further
 			// processing. SvelteKit only turns these into a 400 inside resolve();
 			// the OAuth redirect logic below runs earlier and must not see them.
+			let decodedPathname: string;
 			try {
-				decodeURIComponent(event.url.pathname);
+				decodedPathname = decodeURIComponent(event.url.pathname);
 			} catch {
+				return errorResponse(400, "Malformed URI");
+			}
+
+			// A backslash in the decoded path is never legitimate here. The WHATWG URL
+			// parser treats "\" as a path separator, so an encoded "%5C" lets a route
+			// param escape its intended path (e.g. /chat/conversations/..%5C..). Reject
+			// it before any routing or server-side fetch can act on the traversal.
+			if (decodedPathname.includes("\\")) {
 				return errorResponse(400, "Malformed URI");
 			}
 
