@@ -15,7 +15,8 @@ export const SIDE_PANE_DEFAULT_FRACTION = "60%";
  */
 export const KEEP_ALIVE_LIMIT = 5;
 
-export type SidePaneView = "artifact" | "trackio" | "workflow" | "registry" | "review" | "paper";
+export type SidePaneView =
+	"artifact" | "trackio" | "workflow" | "registry" | "review" | "paper" | "space";
 
 /** Where a paper tab should scroll to: a page, and optionally a passage on it to flash. */
 export interface PaperTarget {
@@ -38,6 +39,16 @@ export type PaneTab =
 	  }
 	| { id: string; kind: "trackio"; url: string; label: string; viewUrl?: string }
 	| { id: string; kind: "workflow"; url: string; label: string; spaceId: string }
+	| {
+			id: string;
+			kind: "space";
+			url: string;
+			label: string;
+			spaceId: string;
+			private: boolean;
+			/** the latest check_space call, a new one asks the frame for its console again */
+			checkId?: string;
+	  }
 	| { id: string; kind: "registry"; focus: MlFileRef | null }
 	| { id: string; kind: "review"; reviewId: string }
 	| {
@@ -59,8 +70,15 @@ export type PaneTabOf<K extends PaneTab["kind"]> = Extract<PaneTab, { kind: K }>
 type NewTab = PaneTab extends infer T ? (T extends PaneTab ? Omit<T, "id"> : never) : never;
 
 /** Views whose content is a live document worth keeping mounted in the background. */
-export function isKeepAliveTab(tab: PaneTab): tab is PaneTabOf<"trackio" | "workflow" | "paper"> {
-	return tab.kind === "trackio" || tab.kind === "workflow" || tab.kind === "paper";
+export function isKeepAliveTab(
+	tab: PaneTab
+): tab is PaneTabOf<"trackio" | "workflow" | "paper" | "space"> {
+	return (
+		tab.kind === "trackio" ||
+		tab.kind === "workflow" ||
+		tab.kind === "paper" ||
+		tab.kind === "space"
+	);
 }
 
 /** One tab per thing: opening something already open focuses its tab. */
@@ -72,6 +90,8 @@ export function paneTabId(tab: NewTab | PaneTab): string {
 			return `trackio:${tab.url}`;
 		case "workflow":
 			return `workflow:${tab.url}`;
+		case "space":
+			return `space:${tab.url}`;
 		case "registry":
 			return "registry";
 		case "review":
@@ -313,6 +333,46 @@ class SidePaneStore {
 		if (this.autoOpenedKeys.has(key)) return;
 		this.autoOpenedKeys.add(key);
 		this.openWorkflow(workflow, { focus: !(this.open && this.view !== "workflow") });
+	}
+
+	openSpace(
+		space: { url: string; label: string; spaceId: string; private: boolean; checkId?: string },
+		opts: { focus?: boolean } = {}
+	) {
+		this.openTab(
+			{
+				kind: "space",
+				url: space.url,
+				label: space.label,
+				spaceId: space.spaceId,
+				private: space.private,
+				...(space.checkId ? { checkId: space.checkId } : {}),
+			},
+			opts
+		);
+	}
+
+	/**
+	 * An open tab of the space takes the new check, which asks its frame again
+	 * even in the background. Otherwise it opens once, like a workflow, and never
+	 * takes the pane from another view.
+	 */
+	followSpaceCheck(space: {
+		url: string;
+		label: string;
+		spaceId: string;
+		private: boolean;
+		checkId: string;
+	}) {
+		const open = this.tabs.find((tab) => tab.id === `space:${space.url}`);
+		if (open?.kind === "space") {
+			if (open.checkId !== space.checkId) open.checkId = space.checkId;
+			return;
+		}
+		const key = `space:${space.url}`;
+		if (this.autoOpenedKeys.has(key)) return;
+		this.autoOpenedKeys.add(key);
+		this.openSpace(space, { focus: !(this.open && this.view !== "space") });
 	}
 
 	/** a list, not an item, so it has no place in the item list */

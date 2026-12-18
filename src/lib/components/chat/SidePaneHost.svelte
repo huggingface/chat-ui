@@ -8,12 +8,15 @@
 	import TrackioPane from "./TrackioPane.svelte";
 	import WorkflowPane from "./WorkflowPane.svelte";
 	import PaperPane from "./PaperPane.svelte";
+	import SpacePane from "./SpacePane.svelte";
 
 	interface Props {
 		items: PaneItem[];
 		papers: PaperRef[];
 		/** whether selections in a paper can be sent to chat */
 		canQuote: boolean;
+		/** the conversation a framed space forwards its console to, absent on a shared view */
+		conversationId?: string;
 		/**
 		 * The views that only ever show one thing at a time (artifact, resources,
 		 * review). Each gates itself on the active tab, so only the showing one
@@ -22,7 +25,7 @@
 		views: Snippet<[boolean]>;
 	}
 
-	let { items, papers, canQuote, views }: Props = $props();
+	let { items, papers, canQuote, conversationId, views }: Props = $props();
 
 	/**
 	 * The side pane: one frame, a tab strip, and the open tabs' views.
@@ -55,6 +58,8 @@
 							<WorkflowPane {tab} {items} {resizing} active={showing} />
 						{:else if tab.kind === "paper"}
 							<PaperPane {tab} {papers} {canQuote} active={showing} />
+						{:else if tab.kind === "space"}
+							<SpacePane {tab} {items} {resizing} {conversationId} />
 						{/if}
 					</div>
 				{/each}

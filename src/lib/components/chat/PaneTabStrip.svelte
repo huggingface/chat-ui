@@ -4,6 +4,7 @@
 	import { paneItemTabId, type PaneItem } from "$lib/utils/paneItems";
 
 	import CarbonAdd from "~icons/carbon/add";
+	import CarbonApplicationWeb from "~icons/carbon/application-web";
 	import CarbonChartLine from "~icons/carbon/chart-line";
 	import CarbonClose from "~icons/carbon/close";
 	import CarbonCloseLarge from "~icons/carbon/close-large";
@@ -27,6 +28,7 @@
 		registry: CarbonFolder,
 		review: CarbonListChecked,
 		paper: CarbonDocumentPdf,
+		space: CarbonApplicationWeb,
 	} as const;
 
 	let labels = $derived(new Map(items.map((item) => [paneItemTabId(item), item.label])));
@@ -41,6 +43,7 @@
 			case "trackio":
 			case "workflow":
 			case "paper":
+			case "space":
 				return tab.label;
 			case "registry":
 				return "Resources";
@@ -55,6 +58,7 @@
 		if (item.kind === "artifact") sidePane.openArtifact(item.identifier, null);
 		else if (item.kind === "trackio") sidePane.openTrackio(item.url, item.label);
 		else if (item.kind === "workflow") sidePane.openWorkflow(item);
+		else if (item.kind === "space") sidePane.openSpace(item);
 		else sidePane.openPaper(item.paperId, item.label);
 	}
 

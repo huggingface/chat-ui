@@ -3,6 +3,7 @@ import type { ArtifactRegistry } from "./artifacts";
 import type { TrackioDashboard } from "./trackio";
 import type { WorkflowSpace } from "./workflowSpace";
 import type { PaperRef } from "./paper";
+import type { SpaceCheck } from "./spaceCheck";
 
 /**
  * Everything the side pane can show for one conversation, as a single ordered
@@ -22,7 +23,8 @@ export type PaneItem =
 	| { kind: "artifact"; identifier: string; label: string }
 	| { kind: "trackio"; url: string; label: string }
 	| { kind: "workflow"; url: string; label: string; spaceId: string }
-	| { kind: "paper"; paperId: string; label: string };
+	| { kind: "paper"; paperId: string; label: string }
+	| { kind: "space"; url: string; label: string; spaceId: string; private: boolean };
 
 /**
  * Items in conversation order: by the message they first appeared in, and
@@ -38,7 +40,8 @@ export function collectPaneItems(
 	registry: ArtifactRegistry,
 	dashboards: TrackioDashboard[],
 	workflows: WorkflowSpace[] = [],
-	papers: PaperRef[] = []
+	papers: PaperRef[] = [],
+	spaces: SpaceCheck[] = []
 ): PaneItem[] {
 	const position = new Map<Message["id"], number>();
 	messages.forEach((message, index) => position.set(message.id, index));
@@ -70,6 +73,14 @@ export function collectPaneItems(
 	for (const { id, title, messageId } of papers) {
 		entries.push({
 			item: { kind: "paper", paperId: id, label: title },
+			message: at(messageId),
+			withinMessage: 0,
+		});
+	}
+
+	for (const { url, label, spaceId, private: isPrivate, messageId } of spaces) {
+		entries.push({
+			item: { kind: "space", url, label, spaceId, private: isPrivate },
 			message: at(messageId),
 			withinMessage: 0,
 		});
@@ -109,5 +120,7 @@ export function paneItemTabId(item: PaneItem): string {
 			return `workflow:${item.url}`;
 		case "paper":
 			return `paper:${item.paperId}`;
+		case "space":
+			return `space:${item.url}`;
 	}
 }

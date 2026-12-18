@@ -139,3 +139,33 @@ describe("sidePane tabs", () => {
 		expect(sidePane.active?.kind === "paper" && sidePane.active.target?.page).toBe(3);
 	});
 });
+
+describe("sidePane.followSpaceCheck", () => {
+	const space = (checkId: string) => ({
+		url: "https://me-demo.hf.space",
+		label: "me/demo",
+		spaceId: "me/demo",
+		private: false,
+		checkId,
+	});
+
+	it("opens a checked space once, in the background when something else is showing", () => {
+		sidePane.openPaper("1706.03762", "Attention");
+		sidePane.followSpaceCheck(space("c1"));
+		expect(sidePane.view).toBe("paper");
+		expect(sidePane.mountedKeepAlive.map((t) => t.id)).toContain("space:https://me-demo.hf.space");
+
+		sidePane.closeTab("space:https://me-demo.hf.space");
+		sidePane.followSpaceCheck(space("c2"));
+		expect(sidePane.hasTab("space:https://me-demo.hf.space")).toBe(false);
+	});
+
+	it("hands a later check to the open tab without focusing it", () => {
+		sidePane.followSpaceCheck(space("c1"));
+		sidePane.openPaper("1706.03762", "Attention");
+		sidePane.followSpaceCheck(space("c2"));
+		expect(sidePane.view).toBe("paper");
+		const tab = sidePane.tabs.find((t) => t.id === "space:https://me-demo.hf.space");
+		expect(tab?.kind === "space" && tab.checkId).toBe("c2");
+	});
+});

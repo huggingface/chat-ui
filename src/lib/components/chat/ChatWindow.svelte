@@ -11,6 +11,8 @@
 	import { collectTrackioDashboards } from "$lib/utils/trackio";
 	import { collectWorkflowSpaces } from "$lib/utils/workflowSpace";
 	import { collectPapers } from "$lib/utils/paper";
+	import { collectSpaceChecks, spaceChecksFromToolUpdates } from "$lib/utils/spaceCheck";
+	import { isMessageToolUpdate } from "$lib/utils/messageUpdates";
 	import { trackioStatus } from "$lib/stores/trackioStatus.svelte";
 	import { collectPaneItems } from "$lib/utils/paneItems";
 	import { sidePane } from "$lib/stores/sidePane.svelte";
@@ -232,10 +234,19 @@
 	// Papers opened by open_paper, read from that tool's own output.
 	let papers = $derived(collectPapers(messages));
 
+	let spaceChecks = $derived(collectSpaceChecks(messages));
+
 	// One ordered list of everything the pane can show, for the tab labels and the
 	// strip's "open another item" menu.
 	let paneItems = $derived(
-		collectPaneItems(messages, artifactRegistry, trackioDashboards, workflowSpaces, papers)
+		collectPaneItems(
+			messages,
+			artifactRegistry,
+			trackioDashboards,
+			workflowSpaces,
+			papers,
+			spaceChecks
+		)
 	);
 
 	let shareModalOpen = $state(false);
@@ -571,6 +582,19 @@
 		if (!latest) return;
 		if (!window.matchMedia("(min-width: 768px)").matches) return;
 		untrack(() => sidePane.maybeAutoOpenPaper(latest.id, latest.title));
+	});
+
+	// check_space reads the console of the page this opens, so follow every live check, desktop only
+	$effect(() => {
+		if (!loading || shared) return;
+		const last = messages.at(-1);
+		if (last?.from !== "assistant") return;
+		const latest = spaceChecksFromToolUpdates((last.updates ?? []).filter(isMessageToolUpdate)).at(
+			-1
+		);
+		if (!latest) return;
+		if (!window.matchMedia("(min-width: 768px)").matches) return;
+		untrack(() => sidePane.followSpaceCheck(latest));
 	});
 
 	// Shared conversations containing artifacts usually exist to show one off:
@@ -1681,7 +1705,12 @@
 		</div>
 	</div>
 
-	<SidePaneHost items={paneItems} {papers} canQuote={!shared && !isReadOnly}>
+	<SidePaneHost
+		items={paneItems}
+		{papers}
+		canQuote={!shared && !isReadOnly}
+		conversationId={shared ? undefined : page.params?.id}
+	>
 		{#snippet views(resizing)}
 			<ArtifactPanel
 				registry={artifactRegistry}
