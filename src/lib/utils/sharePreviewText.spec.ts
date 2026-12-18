@@ -51,6 +51,14 @@ describe("cleanTextForMeta", () => {
 	it("returns empty string for whitespace-only input", () => {
 		expect(cleanTextForMeta("  \n\t  ", 100)).toBe("");
 	});
+
+	it("does not split a surrogate pair when truncating", () => {
+		// The emoji sits exactly on the truncation boundary: slicing by
+		// UTF-16 code units would keep only its high surrogate.
+		const out = cleanTextForMeta("a".repeat(49) + PARTY_POPPER + "b".repeat(20), 50);
+		expect(out).toBe("a".repeat(49) + ELLIPSIS);
+		expect(out.isWellFormed()).toBe(true);
+	});
 });
 
 describe("renderableThumbnailText", () => {
