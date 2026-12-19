@@ -233,22 +233,28 @@
 		resumeElicitationId?: string;
 	}): Promise<void> {
 		const startConvId = convId;
+		// Snapshot per-send attachments synchronously before any await (including
+		// waiting for a previous turn to settle): ChatWindow.sendFixRequest()
+		// temporarily empties files, dashboardViews, and paperQuotes around
+		// onmessage() and restores them immediately when onmessage returns.
+		// A retry or elicitation resume does not attach composer items.
+		const sentFiles: File[] = isRetry || resumeElicitationId ? [] : [...(files ?? [])];
+		const sentViews: TrackioDashboardView[] =
+			isRetry || resumeElicitationId ? [] : $state.snapshot(dashboardViews);
+		const sentQuotes: PaperQuote[] =
+			isRetry || resumeElicitationId ? [] : $state.snapshot(paperQuotes);
 		// If a previous turn in this conversation is still settling (e.g. finishing
 		// stop-generating and refreshing canonical server message IDs after Stop),
 		// wait for the refreshed conversation before choosing the parent message ID
 		// or mutating local state.
-		const hasSettlingWork =
-			turnSettlement.hasActive(startConvId) ||
-			(stopRequestedFor === startConvId && stopRequestPromise !== undefined);
+		const pendingStop = stopRequestedFor === startConvId ? stopRequestPromise : undefined;
+		const hasSettlingWork = turnSettlement.hasActive(startConvId) || pendingStop !== undefined;
 		if (hasSettlingWork) {
 			waitingToSend = true;
 			$loading = true;
 			let settled = true;
 			try {
-				settled = await turnSettlement.waitForSettled(startConvId);
-				if (settled && stopRequestedFor === startConvId && stopRequestPromise) {
-					await stopRequestPromise.catch(() => {});
-				}
+				settled = await turnSettlement.waitForSettled(startConvId, pendingStop);
 			} finally {
 				waitingToSend = false;
 			}
@@ -304,14 +310,8 @@
 			// stale controller a previous generation left behind.
 			messageUpdatesAbortController = new AbortController();
 			activeGenerationId = v4();
-			// Taken before any await, like the controller: what was in the composer
-			// when the user pressed send. A retry re-sends what the message already has.
-			const sentViews: TrackioDashboardView[] =
-				isRetry || resumeElicitationId ? [] : $state.snapshot(dashboardViews);
-			const sentQuotes: PaperQuote[] =
-				isRetry || resumeElicitationId ? [] : $state.snapshot(paperQuotes);
 			const base64Files = await Promise.all(
-				(files ?? []).map((file) =>
+				sentFiles.map((file) =>
 					file2base64(file).then((value) => ({
 						type: "base64" as const,
 						value,
@@ -574,8 +574,11 @@
 				// so the abort marker is durably written before we poll for the
 				// terminal state below.
 				if (stopRequestPromise) {
-					await stopRequestPromise.catch(() => {});
-					stopRequestPromise = undefined;
+					const pendingStopReq = stopRequestPromise;
+					await pendingStopReq.catch(() => {});
+					if (stopRequestPromise === pendingStopReq) {
+						stopRequestPromise = undefined;
+					}
 				}
 				const stoppedHere = stopRequestedFor === startConvId;
 				// Only re-run the loads that actually need fresh data: the
@@ -849,7 +852,7 @@
 		// never learns about the stop (the abort marker is what cross-pod
 		// generation watchers act on), so retry with backoff instead of giving
 		// up after a single transient failure.
-		stopRequestPromise = (async () => {
+		const promise = (async () => {
 			await queuedInputs.settled();
 			const delays = [0, 300, 1000, 3000];
 			for (const [attempt, delay] of delays.entries()) {
@@ -865,8 +868,15 @@
 				}
 			}
 		})();
+		stopRequestPromise = promise;
 
-		await stopRequestPromise;
+		try {
+			await promise;
+		} finally {
+			if (stopRequestPromise === promise) {
+				stopRequestPromise = undefined;
+			}
+		}
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
