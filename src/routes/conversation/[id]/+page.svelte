@@ -2,8 +2,10 @@
 	import ChatWindow from "$lib/components/chat/ChatWindow.svelte";
 	import { consumePendingFiles } from "$lib/utils/pendingFiles";
 	import { isAborted } from "$lib/stores/isAborted";
-	import { onDestroy, onMount, untrack } from "svelte";
+	import { onDestroy, onMount, tick, untrack } from "svelte";
 	import { page } from "$app/state";
+	import { SvelteMap } from "svelte/reactivity";
+	import { reconcileStoppedTurn } from "$lib/utils/stoppedTurn";
 	import { beforeNavigate, replaceState } from "$app/navigation";
 	import { UrlDependency } from "$lib/types/UrlDependency";
 	import { safeInvalidate } from "$lib/utils/safeInvalidate";
@@ -100,14 +102,16 @@
 	// conversation id makes it survive invalidations; it expires when a new
 	// generation starts in this conversation.
 	let stopRequestedFor: string | null = $state(null);
-	let stopRequestPromise: Promise<void> | undefined;
+	// Keep the send gate per conversation until the canonical message IDs are loaded.
+	const stopRequests = new SvelteMap<string, Promise<void>>();
+	let stopping = $derived(stopRequests.has(convId));
 	// Id of the generation run this tab started, sent with the generation
 	// request and echoed in the stop request so the server can clamp the
 	// persisted text to the stop point of the run it belongs to.
 	let activeGenerationId: string | undefined;
 	// True while writeMessage runs; lets the generation-state effect skip the
 	// snapshot-staleness check for the generation streaming in this very tab.
-	let writeMessageInFlight = false;
+	let writeMessageFor: string | undefined;
 	let messageUpdatesAbortController = new AbortController();
 	// Active reattach to a run this tab did not start. Aborted on navigation, stop, and
 	// conversation change.
@@ -209,7 +213,7 @@
 		const pending = $elicitationToResume;
 		// Left alone when it belongs elsewhere: the conversation it came from picks it up
 		// when it is next open, rather than this one resuming a stranger's tool call.
-		if (!pending || pending.conversationId !== convId || $loading) return;
+		if (!pending || pending.conversationId !== convId || $loading || stopping) return;
 		elicitationToResume.set(null);
 		// The turn that asked: another may have been sent while the prompt was open.
 		void writeMessage({
@@ -229,6 +233,8 @@
 		isRetry?: boolean;
 		resumeElicitationId?: string;
 	}): Promise<void> {
+		const runConvId = convId;
+		if (stopRequests.has(runConvId)) return;
 		let streamedMessage: Message | undefined;
 		let postLostInTransit = false;
 		// The POST went away while the turn was (or may be) still running: the run carries
@@ -243,7 +249,7 @@
 			$loading = true;
 			pending = true;
 			resuming = Boolean(resumeElicitationId);
-			writeMessageInFlight = true;
+			writeMessageFor = runConvId;
 			// This tab may hold an open turn subscription (e.g. through an
 			// awaiting-input park it is now answering). The POST response will
 			// carry the continuation's updates; keeping the subscription too
@@ -502,45 +508,24 @@
 			}
 			console.error(err);
 		} finally {
-			writeMessageInFlight = false;
+			writeMessageFor = undefined;
 			activeGenerationId = undefined;
 			$loading = false;
 			pending = false;
 			resuming = false;
-			// Wait for the stop request to complete before refreshing data,
-			// so the abort marker is durably written before we poll for the
-			// terminal state below.
-			if (stopRequestPromise) {
-				await stopRequestPromise.catch(() => {});
-				stopRequestPromise = undefined;
-			}
-			const stoppedHere = stopRequestedFor === convId;
-			// Only re-run the loads that actually need fresh data: the
-			// conversation page (new messages) and the sidebar list
-			// (updated title / updatedAt via client-owned store refresh).
-			// Avoids the 5 redundant bootstrap requests (models, settings, user,
-			// public-config, feature-flags) that a full invalidateAll() would trigger.
-			// When this finally runs because beforeNavigate aborted the stream
-			// ($isAborted set without a stop click), invalidating would cancel
-			// that very navigation (e.g. the "New Chat" click that triggered
-			// the abort) before the router even exposes it via `navigating`.
-			// Skip the refresh: the destination page loads its own data.
-			const abortedByNavigation = $isAborted && !stoppedHere;
-			if (!abortedByNavigation) {
-				// stop-generating returns as soon as the abort marker is written,
-				// NOT when the generating pod has persisted interrupted:true.
-				// Invalidating right away would load a non-terminal snapshot that
-				// wipes the optimistic interrupted flag and shows a stuck
-				// streaming state. Wait (bounded) for the persisted state to
-				// become terminal before refreshing.
-				if (stoppedHere) {
-					await waitForTerminalPersist(convId);
-				}
-				if (droppedMidTurn()) {
-					// Not awaited: it retries for as long as the network is down.
-					void resyncTurn();
-				} else {
-					await Promise.all([safeInvalidate(UrlDependency.Conversation), convsStore.refresh()]);
+			if (stopRequests.has(runConvId)) {
+				await finishStoppedTurn(runConvId);
+			} else {
+				// Skip the refresh when navigation aborted the stream: the destination
+				// loads its own data, and an invalidation can cancel the navigation.
+				const abortedByNavigation = $isAborted && stopRequestedFor !== runConvId;
+				if (!abortedByNavigation && convId === runConvId) {
+					if (droppedMidTurn()) {
+						// Not awaited: it retries for as long as the network is down.
+						void resyncTurn();
+					} else {
+						await Promise.all([safeInvalidate(UrlDependency.Conversation), convsStore.refresh()]);
+					}
 				}
 			}
 		}
@@ -557,7 +542,7 @@
 	// it, and resuming from it replays text. Anything reconnecting mid-turn goes through
 	// resubscribeReattach (same subscription, its own cursor) or resyncTurn (new snapshot).
 	async function reattachToRun() {
-		if (!browser || writeMessageInFlight || reattachController) return;
+		if (!browser || stopping || writeMessageFor !== undefined || reattachController) return;
 		const lastAssistant = messages.findLast((m) => m.from === "assistant");
 		if (!lastAssistant || !lastAssistant.generationId || !isTurnSubscribable(lastAssistant)) {
 			return;
@@ -678,14 +663,15 @@
 		// would find a resync "running", do nothing, and the retries would stop.
 		release();
 		controller.signal.removeEventListener("abort", release);
-		if (!reachable || convId !== runConvId || writeMessageInFlight || reattachController) return;
+		if (!reachable || convId !== runConvId || writeMessageFor !== undefined || reattachController)
+			return;
 		await Promise.all([safeInvalidate(UrlDependency.Conversation), convsStore.refresh()]);
 	}
 
 	function reconnectTurn() {
 		const action = reconnectAction({
 			lastAssistant: messages.findLast((m) => m.from === "assistant"),
-			writeInFlight: writeMessageInFlight,
+			writeInFlight: writeMessageFor !== undefined,
 			subscribed: reattachController !== undefined,
 			resyncing: resyncController !== undefined,
 		});
@@ -725,8 +711,23 @@
 		}
 	}
 
+	async function finishStoppedTurn(id: string) {
+		await reconcileStoppedTurn(stopRequests, id, {
+			currentConversation: () => convId,
+			waitForTerminal: waitForTerminalPersist,
+			refresh: async () => {
+				await Promise.all([safeInvalidate(UrlDependency.Conversation), convsStore.refresh()]);
+				// The page's sync effect must have replaced the optimistic IDs before
+				// the composer can send a follow-up.
+				await tick();
+			},
+		});
+	}
+
 	async function stopGeneration() {
-		if (data.slackThreadUrl || data.automationRepoUrl) return;
+		if (data.slackThreadUrl || data.automationRepoUrl || stopping) return;
+		const stoppedId = convId;
+		const localWriter = writeMessageFor === stoppedId;
 		// Snapshot the stop point first: the generation run this tab started
 		// (if any) and how many characters of the reply are on screen right
 		// now. The server clamps the persisted text back to this so the
@@ -738,7 +739,7 @@
 				? { generationId: activeGenerationId, seenContentLength: lastAssistant.content.length }
 				: undefined;
 
-		stopRequestedFor = convId;
+		stopRequestedFor = stoppedId;
 		queuedInputs.takeBack();
 		$isAborted = true;
 		$loading = false;
@@ -756,7 +757,7 @@
 
 		const sendStopRequest = async () => {
 			const response = await fetch(
-				`${base}/conversation/${encodeURIComponent(convId)}/stop-generating`,
+				`${base}/conversation/${encodeURIComponent(stoppedId)}/stop-generating`,
 				{
 					method: "POST",
 					...(stopPoint && {
@@ -779,7 +780,7 @@
 		// never learns about the stop (the abort marker is what cross-pod
 		// generation watchers act on), so retry with backoff instead of giving
 		// up after a single transient failure.
-		stopRequestPromise = (async () => {
+		const stopRequest = (async () => {
 			await queuedInputs.settled();
 			const delays = [0, 300, 1000, 3000];
 			for (const [attempt, delay] of delays.entries()) {
@@ -796,7 +797,14 @@
 			}
 		})();
 
-		await stopRequestPromise;
+		stopRequests.set(stoppedId, stopRequest);
+		// A local writer reconciles in its finally block, after dropping pending.
+		// A reattached stream has no writer, so Stop owns reconciliation instead.
+		if (localWriter) {
+			await stopRequest;
+		} else {
+			await finishStoppedTurn(stoppedId);
+		}
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
@@ -829,12 +837,12 @@
 	});
 
 	async function onMessage(content: string) {
-		if (data.slackThreadUrl || data.automationRepoUrl) return;
+		if (data.slackThreadUrl || data.automationRepoUrl || stopping) return;
 		await writeMessage({ prompt: content });
 	}
 
 	async function onRetry(payload: { id: Message["id"]; content?: string }) {
-		if (data.slackThreadUrl || data.automationRepoUrl) return;
+		if (data.slackThreadUrl || data.automationRepoUrl || stopping) return;
 		if (requireAuthUser()) return;
 
 		const lastMsgId = payload.id;
@@ -980,6 +988,7 @@
 
 <ChatWindow
 	loading={$loading}
+	{stopping}
 	{pending}
 	{resuming}
 	messages={messagesPath as Message[]}
