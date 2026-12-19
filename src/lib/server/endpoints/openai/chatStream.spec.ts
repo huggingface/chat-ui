@@ -22,6 +22,13 @@ describe("chat stream completion", () => {
 		expect(chunks.map((chunk) => chunk.choices[0].delta.content)).toEqual(["[DONE]"]);
 	});
 
+	it("recognizes a completion event with other valid SSE fields", async () => {
+		const stream = readChatStream(response(token, "data: [DONE]\nid: 42\n\n"));
+		const chunks = [];
+		for await (const chunk of stream) chunks.push(chunk);
+		expect(chunks.map((chunk) => chunk.choices[0].delta.content)).toEqual(["[DONE]"]);
+	});
+
 	it("does not mistake model text or a comment for a completion marker", async () => {
 		const stream = readChatStream(response(token, ": data: [DONE]\n\n"));
 		expect((await stream.next()).value.choices[0].delta.content).toBe("[DONE]");

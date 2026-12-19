@@ -20,16 +20,44 @@ export async function* readChatStream(
 	// The SDK consumes [DONE] without yielding it. Watch for the SSE data line
 	// on the same stream so a provider that sends only [DONE] still works.
 	let sawDone = false;
-	let tail = "\n";
+	let line = "";
+	let lineOverflow = false;
+	let ignoreNextLf = false;
+	let dataLines = 0;
+	let doneData = false;
 	const decoder = new TextDecoder();
 	const body = response.body.pipeThrough(
 		new TransformStream<Uint8Array, Uint8Array>({
 			transform(bytes, controller) {
 				if (!sawDone) {
-					const text = tail + decoder.decode(bytes, { stream: true });
-					sawDone = /[\r\n]data: ?\[DONE\](?:\r\n\r\n|\n\n|\r\r)/.test(text);
-					// A marker can straddle network chunks. Never retain the full reply.
-					tail = text.slice(-"\ndata: [DONE]\r\n\r\n".length);
+					for (const char of decoder.decode(bytes, { stream: true })) {
+						if (char === "\r" || char === "\n") {
+							if (char === "\n" && ignoreNextLf) {
+								ignoreNextLf = false;
+								continue;
+							}
+							ignoreNextLf = char === "\r";
+							if (line === "" && !lineOverflow) {
+								sawDone = dataLines === 1 && doneData;
+								dataLines = 0;
+								doneData = false;
+							} else if (!lineOverflow && line.startsWith("data:")) {
+								let value = line.slice(5);
+								if (value.startsWith(" ")) value = value.slice(1);
+								dataLines++;
+								doneData = value === "[DONE]";
+							} else if (lineOverflow && line.startsWith("data:")) {
+								dataLines++;
+								doneData = false;
+							}
+							line = "";
+							lineOverflow = false;
+						} else {
+							ignoreNextLf = false;
+							if (line.length < 12) line += char;
+							else lineOverflow = true;
+						}
+					}
 				}
 				controller.enqueue(bytes);
 			},
