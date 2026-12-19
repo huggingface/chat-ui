@@ -1257,6 +1257,7 @@
 								{#each turn.messages as message, msgIdx (message.id)}
 									<ChatMessage
 										{loading}
+										{stopping}
 										{message}
 										alternatives={messagesAlternatives.find((a) => a.includes(message.id)) ?? []}
 										isAuthor={!shared}

@@ -109,8 +109,7 @@
 	// request and echoed in the stop request so the server can clamp the
 	// persisted text to the stop point of the run it belongs to.
 	let activeGenerationId: string | undefined;
-	// True while writeMessage runs; lets the generation-state effect skip the
-	// snapshot-staleness check for the generation streaming in this very tab.
+	// The local writer owns reconciliation only for the conversation it started in.
 	let writeMessageFor: string | undefined;
 	let messageUpdatesAbortController = new AbortController();
 	// Active reattach to a run this tab did not start. Aborted on navigation, stop, and
@@ -715,6 +714,7 @@
 		await reconcileStoppedTurn(stopRequests, id, {
 			currentConversation: () => convId,
 			waitForTerminal: waitForTerminalPersist,
+			reattach: () => void reattachToRun(),
 			refresh: async () => {
 				await Promise.all([safeInvalidate(UrlDependency.Conversation), convsStore.refresh()]);
 				// The page's sync effect must have replaced the optimistic IDs before
