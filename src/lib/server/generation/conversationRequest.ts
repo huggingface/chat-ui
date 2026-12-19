@@ -503,9 +503,11 @@ export async function generateConversationResponse({
 		await offloadStoredToolImages(convId, conv.messages);
 
 		// update the conversation with the new messages
+		// The title is left alone here: this copy was read when the request started,
+		// and a rename saved since then must not be overwritten (#2833).
 		await collections.conversations.updateOne(
 			{ _id: convId },
-			{ $set: { messages: conv.messages, title: conv.title, updatedAt: new Date() } }
+			{ $set: { messages: conv.messages, updatedAt: new Date() } }
 		);
 		await answeredAsksSaved?.();
 		await reviewsDetached?.();
@@ -526,6 +528,22 @@ export async function generateConversationResponse({
 
 	let generationWriter: GenerationWriter | undefined;
 
+	// Title this run believes is stored. Saves only write the title while the stored
+	// title still matches it, so a rename made while the reply streams survives (#2833).
+	let expectedStoredTitle = conv.title;
+	const persistTitleIfUnchanged = async (title: string) => {
+		const result = await collections.conversations.updateOne(
+			{ _id: convId, title: expectedStoredTitle },
+			{ $set: { title, updatedAt: new Date() } }
+		);
+		if (result.matchedCount > 0) {
+			expectedStoredTitle = title;
+		}
+		// Otherwise the stored title changed underneath this run (a rename): keep it.
+		// expectedStoredTitle stays as it was, so later saves from this run keep
+		// failing the same check instead of writing over the rename.
+	};
+
 	const persistConversation = async () => {
 		// This rewrites the whole messages array, so stamp materializedSeq from the same
 		// synchronous instant as the content below, or a reader resumes from a stale point
@@ -537,8 +555,11 @@ export async function generateConversationResponse({
 
 		await collections.conversations.updateOne(
 			{ _id: convId },
-			{ $set: { messages: messagesForSave, title: conv.title, updatedAt: new Date() } }
+			{ $set: { messages: messagesForSave, updatedAt: new Date() } }
 		);
+		if (conv.title !== expectedStoredTitle) {
+			await persistTitleIfUnchanged(conv.title);
+		}
 	};
 
 	const abortRegistry = AbortRegistry.getInstance();
@@ -637,11 +658,8 @@ export async function generateConversationResponse({
 				// the client, nor the message.
 				if (applied.skipped) return;
 
-				if (applied.titleChanged) {
-					await collections.conversations.updateOne(
-						{ _id: convId },
-						{ $set: { title: conv?.title, updatedAt: new Date() } }
-					);
+				if (applied.titleChanged && conv) {
+					await persistTitleIfUnchanged(conv.title);
 				}
 				if (applied.finalAnswerReceived) finalAnswerReceived = true;
 
