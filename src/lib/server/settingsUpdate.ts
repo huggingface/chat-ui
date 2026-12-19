@@ -2,7 +2,7 @@ import type { Document } from "mongodb";
 import { collections } from "$lib/server/database";
 import { authCondition } from "$lib/server/auth";
 import { config } from "$lib/server/config";
-import type { SettingsEditable } from "$lib/types/Settings";
+import { DEFAULT_SETTINGS, type SettingsEditable } from "$lib/types/Settings";
 import { resolveStreamingMode } from "$lib/utils/messageUpdates";
 import { isSettingsMapField } from "$lib/utils/settingsPatch";
 import { assertBillingTargetChange, parseSettingsPayload } from "$lib/server/settingsValidation";
@@ -72,6 +72,30 @@ function mergeMapExpression(field: string, patch: NestedPatch): Document {
 	};
 }
 
+/**
+ * Values a full save stores for fields the client left out (the zod defaults in
+ * settingsSchema, with streamingMode resolved).
+ */
+const NEW_DOCUMENT_DEFAULTS: Record<string, unknown> = {
+	shareConversationsWithModelAuthors: DEFAULT_SETTINGS.shareConversationsWithModelAuthors,
+	activeModel: DEFAULT_SETTINGS.activeModel,
+	customPrompts: {},
+	customPromptsEnabled: {},
+	multimodalOverrides: {},
+	toolsOverrides: {},
+	artifactsOverrides: {},
+	providerOverrides: {},
+	reasoningEffortOverrides: {},
+	reasoningOverrides: {},
+	streamingMode: DEFAULT_SETTINGS.streamingMode,
+	directPaste: false,
+	hapticsEnabled: true,
+	hidePromptExamples: {},
+};
+
+/** Temporary field used while a partial upsert decides whether it inserts. */
+const INSERT_FLAG = "__settingsInsert";
+
 async function savePartialSettings(locals: App.Locals, body: Record<string, unknown>) {
 	const result = partialSettingsSchema.safeParse(body);
 	if (!result.success) {
@@ -81,6 +105,7 @@ async function savePartialSettings(locals: App.Locals, body: Record<string, unkn
 		error(400, detail || "Invalid settings");
 	}
 	const { welcomeModalSeen, mlInternOnboardingSeen, ...parsed } = result.data;
+	const defaultsOnInsert: [string, unknown][] = [];
 
 	// Only touch fields the client actually sent (and that validation kept).
 	const changes: Record<string, unknown> = {};
@@ -88,9 +113,17 @@ async function savePartialSettings(locals: App.Locals, body: Record<string, unkn
 		if (key in body && value !== undefined) changes[key] = value;
 	}
 
+	// On HuggingChat these per-model overrides are disabled: a full save stores
+	// them as {}. Record which ones this patch touches so they are replaced with
+	// {} below instead of merged, which would keep legacy entries (and ignore
+	// deletions) that generation still reads.
+	const replacedMaps = new Set<string>();
 	if (config.isHuggingChat) {
 		for (const key of ["multimodalOverrides", "toolsOverrides", "reasoningOverrides"]) {
-			if (key in changes) changes[key] = {};
+			if (key in changes) {
+				changes[key] = {};
+				replacedMaps.add(key);
+			}
 		}
 	}
 
@@ -99,15 +132,32 @@ async function savePartialSettings(locals: App.Locals, body: Record<string, unkn
 	}
 
 	if ("billingOrganization" in changes || "billingResourceGroup" in changes) {
-		await assertBillingTargetChange(locals, {
-			billingOrganization: changes.billingOrganization as string | undefined,
-			billingResourceGroup: changes.billingResourceGroup as string | undefined,
+		// A partial save may carry only one half of the billing pair (e.g. only a
+		// new resource group within the same organization). Validate the target
+		// that will actually be stored, filling the missing half from the stored
+		// document, so the membership check cannot be skipped.
+		const current = await collections.settings.findOne(authCondition(locals), {
+			projection: { billingOrganization: 1, billingResourceGroup: 1 },
 		});
+		const billingOrganization = (
+			"billingOrganization" in changes ? changes.billingOrganization : current?.billingOrganization
+		) as string | undefined;
+		const billingResourceGroup = (
+			"billingResourceGroup" in changes
+				? changes.billingResourceGroup
+				: current?.billingResourceGroup
+		) as string | undefined;
+		if (billingResourceGroup && !billingOrganization) {
+			error(400, "billingResourceGroup: A billing resource group requires its organization");
+		}
+		await assertBillingTargetChange(locals, { billingOrganization, billingResourceGroup });
 	}
 
 	const setStage: Document = { updatedAt: "$$NOW" };
 	for (const [key, value] of Object.entries(changes)) {
-		if (isSettingsMapField(key) && isPlainObject(value)) {
+		if (replacedMaps.has(key)) {
+			setStage[key] = { $literal: {} };
+		} else if (isSettingsMapField(key) && isPlainObject(value)) {
 			setStage[key] = mergeMapExpression(key, value);
 		} else {
 			setStage[key] = { $literal: value };
@@ -115,11 +165,41 @@ async function savePartialSettings(locals: App.Locals, body: Record<string, unkn
 	}
 	if (welcomeModalSeen) setStage.welcomeModalSeenAt = "$$NOW";
 	if (mlInternOnboardingSeen) setStage.mlInternOnboardingSeenAt = "$$NOW";
+	// Remember whether this upsert inserts a new document before createdAt is
+	// filled in; the flag is removed again by the last stage.
+	setStage[INSERT_FLAG] = {
+		$eq: [{ $type: { $ifNull: ["$_id", null] } }, "null"],
+	};
 	setStage.createdAt = { $ifNull: ["$createdAt", "$$NOW"] };
 
-	await collections.settings.updateOne(authCondition(locals), [{ $set: setStage }], {
-		upsert: true,
-	});
+	defaultsOnInsert.push(
+		...Object.entries(NEW_DOCUMENT_DEFAULTS).filter(([key]) => !(key in setStage))
+	);
+
+	// A full save persists the schema defaults, so a document created by one
+	// always carries them (e.g. shareConversationsWithModelAuthors: true, which
+	// the admin export matches on). When this upsert inserts the document, fill
+	// in the same defaults for fields the patch does not carry. An existing
+	// document keeps its omitted fields as they are.
+	const insertDefaults =
+		defaultsOnInsert.length > 0
+			? [
+					{
+						$set: Object.fromEntries(
+							defaultsOnInsert.map(([key, value]) => [
+								key,
+								{ $cond: ["$" + INSERT_FLAG, { $literal: value }, "$" + key] },
+							])
+						),
+					},
+				]
+			: [];
+
+	await collections.settings.updateOne(
+		authCondition(locals),
+		[{ $set: setStage }, ...insertDefaults, { $unset: INSERT_FLAG }],
+		{ upsert: true }
+	);
 }
 
 async function saveFullSettings(locals: App.Locals, body: unknown) {

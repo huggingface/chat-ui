@@ -5,8 +5,21 @@ import { createTestUser, cleanupTestData } from "$lib/server/api/__tests__/testH
 import { testRequest } from "$lib/server/__tests__/testRequest";
 import { POST as settingsPagePOST } from "../../routes/settings/(nav)/+server";
 import { POST as settingsApiPOST } from "../../routes/api/v2/user/settings/+server";
+import { DEFAULT_SETTINGS } from "$lib/types/Settings";
 
 vi.mock("$app/environment", () => ({ browser: true, dev: false, building: false }));
+
+const env = vi.hoisted(() => ({}) as Record<string, unknown>);
+vi.mock("$lib/server/config", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("$lib/server/config")>();
+	return {
+		...actual,
+		config: new Proxy(actual.config, {
+			get: (target, prop) =>
+				typeof prop === "string" && prop in env ? env[prop] : Reflect.get(target, prop),
+		}),
+	};
+});
 vi.mock("svelte", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("svelte")>();
 	return { ...actual, setContext: (_key: unknown, value: unknown) => value };
@@ -260,5 +273,233 @@ describe("partial settings updates on the server", () => {
 		});
 		expect(res.status).toBe(200);
 		expect(await storedPrompts(user._id)).toEqual({ [BETA]: "Be brief." });
+	});
+});
+
+describe("Codex review follow-ups on partial settings updates", () => {
+	const GROUP_ALLOWED = "65f000000000000000000001";
+	const GROUP_OTHER_ALLOWED = "65f000000000000000000002";
+	const GROUP_FORBIDDEN = "65f0000000000000000000ff";
+
+	beforeEach(async () => {
+		await cleanupTestData();
+		env.isHuggingChat = true;
+	}, 20000);
+
+	afterEach(() => {
+		env.isHuggingChat = false;
+		vi.unstubAllGlobals();
+	});
+
+	async function postPartial(locals: Locals, patch: Record<string, unknown>) {
+		return testRequest(settingsApiPOST, {
+			path: "/api/v2/user/settings",
+			locals,
+			method: "POST",
+			body: JSON.stringify({ ...patch, partial: true }),
+			headers: { "Content-Type": "application/json" },
+		});
+	}
+
+	/** Hugging Face userinfo: member of "acme", may bill two of its resource groups. */
+	function stubUserInfo() {
+		const fetchMock = vi.fn(async () =>
+			Response.json({
+				canPay: true,
+				orgs: [
+					{
+						sub: "org-acme",
+						name: "Acme",
+						preferred_username: "acme",
+						plan: "team",
+						roleInOrg: "member",
+						resourceGroups: [
+							{ sub: GROUP_ALLOWED, name: "Allowed", role: "write" },
+							{ sub: GROUP_OTHER_ALLOWED, name: "Other", role: "admin" },
+						],
+					},
+				],
+			})
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		return fetchMock;
+	}
+
+	it("checks resource-group membership when a partial save only changes the group", async () => {
+		const { user, locals } = await createTestUser();
+		locals.token = "hf-token";
+		await collections.settings.insertOne({
+			userId: user._id,
+			billingOrganization: "acme",
+			billingResourceGroup: GROUP_ALLOWED,
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+		stubUserInfo();
+
+		const res = await postPartial(locals, { billingResourceGroup: GROUP_FORBIDDEN });
+
+		expect(res.status).toBe(400);
+		const stored = await collections.settings.findOne({ userId: user._id });
+		expect(stored?.billingResourceGroup).toBe(GROUP_ALLOWED);
+		expect(stored?.billingOrganization).toBe("acme");
+	});
+
+	it("still saves a resource group the user may bill when only the group changes", async () => {
+		const { user, locals } = await createTestUser();
+		locals.token = "hf-token";
+		await collections.settings.insertOne({
+			userId: user._id,
+			billingOrganization: "acme",
+			billingResourceGroup: GROUP_ALLOWED,
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+		stubUserInfo();
+
+		const res = await postPartial(locals, { billingResourceGroup: GROUP_OTHER_ALLOWED });
+
+		expect(res.status).toBe(200);
+		const stored = await collections.settings.findOne({ userId: user._id });
+		expect(stored?.billingResourceGroup).toBe(GROUP_OTHER_ALLOWED);
+		expect(stored?.billingOrganization).toBe("acme");
+	});
+
+	it("checks the stored resource group against a new organization sent on its own", async () => {
+		const { user, locals } = await createTestUser();
+		locals.token = "hf-token";
+		await collections.settings.insertOne({
+			userId: user._id,
+			billingOrganization: "acme",
+			billingResourceGroup: GROUP_ALLOWED,
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+		// The user can also bill "beta", but GROUP_ALLOWED belongs to "acme".
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				Response.json({
+					canPay: true,
+					orgs: [
+						{
+							sub: "org-acme",
+							name: "Acme",
+							preferred_username: "acme",
+							plan: "team",
+							roleInOrg: "member",
+							resourceGroups: [{ sub: GROUP_ALLOWED, name: "Allowed", role: "write" }],
+						},
+						{
+							sub: "org-beta",
+							name: "Beta",
+							preferred_username: "beta",
+							plan: "team",
+							roleInOrg: "member",
+							resourceGroups: [],
+						},
+					],
+				})
+			)
+		);
+
+		const res = await postPartial(locals, { billingOrganization: "beta" });
+
+		expect(res.status).toBe(400);
+		const stored = await collections.settings.findOne({ userId: user._id });
+		expect(stored?.billingOrganization).toBe("acme");
+		expect(stored?.billingResourceGroup).toBe(GROUP_ALLOWED);
+	});
+
+	it("rejects a resource group without an organization, as full saves do", async () => {
+		const { user, locals } = await createTestUser();
+		locals.token = "hf-token";
+		stubUserInfo();
+
+		const res = await postPartial(locals, { billingResourceGroup: GROUP_ALLOWED });
+
+		expect(res.status).toBe(400);
+		const stored = await collections.settings.findOne({ userId: user._id });
+		expect(stored?.billingResourceGroup).toBeUndefined();
+	});
+
+	it("clears legacy disabled override maps on HuggingChat instead of merging an empty patch", async () => {
+		const { user, locals } = await createTestUser();
+		await collections.settings.insertOne({
+			userId: user._id,
+			reasoningOverrides: { [ALPHA]: false },
+			toolsOverrides: { [DOTTED]: true },
+			multimodalOverrides: { [BETA]: true },
+			customPrompts: { [ALPHA]: "Keep me." },
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+
+		const res = await postPartial(locals, {
+			reasoningOverrides: {},
+			toolsOverrides: { [DOTTED]: null },
+			multimodalOverrides: {},
+		});
+
+		expect(res.status).toBe(200);
+		const stored = await collections.settings.findOne({ userId: user._id });
+		expect(stored?.reasoningOverrides).toEqual({});
+		expect(stored?.toolsOverrides).toEqual({});
+		expect(stored?.multimodalOverrides).toEqual({});
+		expect(stored?.customPrompts).toEqual({ [ALPHA]: "Keep me." });
+	});
+
+	it("stores defaults when a partial save creates the settings document", async () => {
+		const { user, locals } = await createTestUser();
+
+		const res = await postPartial(locals, { welcomeModalSeen: true });
+
+		expect(res.status).toBe(200);
+		const stored = await collections.settings.findOne({ userId: user._id });
+		expect(stored?.welcomeModalSeenAt).toBeInstanceOf(Date);
+		expect(stored?.shareConversationsWithModelAuthors).toBe(true);
+		expect(stored?.activeModel).toBe(DEFAULT_SETTINGS.activeModel);
+		expect(stored?.streamingMode).toBe("smooth");
+		expect(stored?.directPaste).toBe(false);
+		expect(stored?.hapticsEnabled).toBe(true);
+		expect(stored?.customPrompts).toEqual({});
+		expect(stored?.hidePromptExamples).toEqual({});
+		expect(stored as Record<string, unknown>).not.toHaveProperty("__settingsInsert");
+	});
+
+	it("keeps values the partial save carries when it creates the document", async () => {
+		const { user, locals } = await createTestUser();
+
+		await postPartial(locals, {
+			shareConversationsWithModelAuthors: false,
+			customPrompts: { [DOTTED]: "Dots." },
+		});
+
+		const stored = await collections.settings.findOne({ userId: user._id });
+		expect(stored?.shareConversationsWithModelAuthors).toBe(false);
+		expect(stored?.customPrompts).toEqual({ [DOTTED]: "Dots." });
+		expect(stored?.directPaste).toBe(false);
+	});
+
+	it("does not add defaults to an existing document that omits them", async () => {
+		const { user, locals } = await createTestUser();
+		await collections.settings.insertOne({
+			userId: user._id,
+			shareConversationsWithModelAuthors: false,
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+
+		await postPartial(locals, { directPaste: true });
+
+		const stored = (await collections.settings.findOne({ userId: user._id })) as Record<
+			string,
+			unknown
+		> | null;
+		expect(stored?.shareConversationsWithModelAuthors).toBe(false);
+		expect(stored?.directPaste).toBe(true);
+		expect(stored).not.toHaveProperty("hapticsEnabled");
+		expect(stored).not.toHaveProperty("customPrompts");
+		expect(stored).not.toHaveProperty("__settingsInsert");
 	});
 });
