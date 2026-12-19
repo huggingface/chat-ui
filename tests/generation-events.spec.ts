@@ -277,3 +277,52 @@ test("the run is marked completed and a second viewer renders it", async ({
 	expect(run?.endedAt).toBeTruthy();
 	expect(state.materializedSeq).toBe(run?.seq);
 });
+
+test("a slow reply preserves a sibling branch that finishes first", async ({
+	api,
+	db,
+	session,
+	mockOpenAI,
+}) => {
+	const { conversationId, rootMessageId } = await api.createConversation();
+	const opts = { conversationId, parentId: rootMessageId, secret: session.secret };
+	const chunks = Array.from({ length: 40 }, (_, i) => `day ${i + 1}. `);
+	await mockOpenAI.setScenario(conversationId, {
+		content: chunks,
+		chunkDelayMs: 100,
+		finishReason: "stop",
+	});
+	const first = await startAttachedGeneration({ ...opts, content: "Plan a trip" });
+	await expect
+		.poll(async () => (await readAssistant(db, conversationId)).content)
+		.toContain("day 1.");
+
+	await mockOpenAI.setScenario(conversationId, {
+		content: ["September"],
+		chunkDelayMs: 10,
+		finishReason: "stop",
+	});
+	const second = await startAttachedGeneration({ ...opts, content: "Which month?" });
+	await second.drained;
+	expect(first.isDone()).toBe(false);
+	expect((await readAssistant(db, conversationId)).content).toBe("September");
+	await first.drained;
+
+	const conversation = await db
+		.collection("conversations")
+		.findOne({ _id: new ObjectId(conversationId) });
+	const messages = conversation?.messages as Array<{
+		id: string;
+		children: string[];
+		content: string;
+	}>;
+	const byId = new Map(messages.map((message) => [message.id, message]));
+	const branches = byId.get(rootMessageId)?.children.map((id) => {
+		const prompt = byId.get(id);
+		return [prompt?.content, byId.get(prompt?.children[0] ?? "")?.content.trim()];
+	});
+	expect(branches).toEqual([
+		["Plan a trip", chunks.join("").trim()],
+		["Which month?", "September"],
+	]);
+});
