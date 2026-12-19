@@ -2,7 +2,7 @@
 	import ChatWindow from "$lib/components/chat/ChatWindow.svelte";
 	import { consumePendingFiles } from "$lib/utils/pendingFiles";
 	import { isAborted } from "$lib/stores/isAborted";
-	import { onDestroy, onMount, untrack } from "svelte";
+	import { onDestroy, onMount, tick, untrack } from "svelte";
 	import { page } from "$app/state";
 	import { beforeNavigate, replaceState } from "$app/navigation";
 	import { UrlDependency } from "$lib/types/UrlDependency";
@@ -56,6 +56,7 @@
 	import { queuedInputs } from "$lib/stores/queuedInputs.svelte";
 	import { ML_ASSISTANT_MODE } from "$lib/utils/mlAssistantFlag";
 	import { planStepsToMlSteps } from "$lib/utils/planProgress";
+	import { createTurnSettlement } from "$lib/utils/turnSettlement";
 
 	let { data } = $props();
 
@@ -101,6 +102,8 @@
 	// generation starts in this conversation.
 	let stopRequestedFor: string | null = $state(null);
 	let stopRequestPromise: Promise<void> | undefined;
+	const turnSettlement = createTurnSettlement();
+	let waitingToSend = $state(false);
 	// Id of the generation run this tab started, sent with the generation
 	// request and echoed in the stop request so the server can clamp the
 	// persisted text to the stop point of the run it belongs to.
@@ -220,7 +223,7 @@
 
 	async function writeMessage({
 		prompt,
-		messageId = messagesPath.at(-1)?.id ?? undefined,
+		messageId,
 		isRetry = false,
 		resumeElicitationId,
 	}: {
@@ -229,6 +232,49 @@
 		isRetry?: boolean;
 		resumeElicitationId?: string;
 	}): Promise<void> {
+		const startConvId = convId;
+		// If a previous turn in this conversation is still settling (e.g. finishing
+		// stop-generating and refreshing canonical server message IDs after Stop),
+		// wait for the refreshed conversation before choosing the parent message ID
+		// or mutating local state.
+		const hasSettlingWork =
+			turnSettlement.hasActive(startConvId) ||
+			(stopRequestedFor === startConvId && stopRequestPromise !== undefined);
+		if (hasSettlingWork) {
+			waitingToSend = true;
+			$loading = true;
+			let settled = true;
+			try {
+				settled = await turnSettlement.waitForSettled(startConvId);
+				if (settled && stopRequestedFor === startConvId && stopRequestPromise) {
+					await stopRequestPromise.catch(() => {});
+				}
+			} finally {
+				waitingToSend = false;
+			}
+			if (!settled || convId !== startConvId) {
+				if (
+					!settled &&
+					prompt &&
+					!isRetry &&
+					!resumeElicitationId &&
+					convId === startConvId &&
+					!draft
+				) {
+					draft = prompt;
+				}
+				if (!isConversationGenerationActive(messages)) {
+					$loading = false;
+				}
+				return;
+			}
+		}
+
+		// Resolve the default parent ID after any post-stop refresh has synced
+		// server IDs into `messages`, never from a client-only optimistic ID.
+		const resolvedMessageId = messageId ?? messagesPath.at(-1)?.id ?? undefined;
+		const turn = turnSettlement.begin(startConvId);
+
 		let streamedMessage: Message | undefined;
 		let postLostInTransit = false;
 		// The POST went away while the turn was (or may be) still running: the run carries
@@ -278,17 +324,17 @@
 			let messageToWriteToId: Message["id"] | undefined = undefined;
 			// used for building the prompt, subtree of the conversation that goes from the latest message to the root
 
-			if (resumeElicitationId && messageId) {
+			if (resumeElicitationId && resolvedMessageId) {
 				// Continue the parked assistant message in place — mirrors the server, which
 				// writes back into it rather than starting a turn.
-				messageToWriteToId = messageId;
-			} else if (isRetry && messageId) {
+				messageToWriteToId = resolvedMessageId;
+			} else if (isRetry && resolvedMessageId) {
 				// two cases, if we're retrying a user message with a newPrompt set,
 				// it means we're editing a user message
 				// if we're retrying on an assistant message, newPrompt cannot be set
 				// it means we're retrying the last assistant message for a new answer
 
-				const messageToRetry = messages.find((message) => message.id === messageId);
+				const messageToRetry = messages.find((message) => message.id === resolvedMessageId);
 
 				if (!messageToRetry) {
 					$error = "Message not found";
@@ -314,7 +360,7 @@
 								? { paperQuotes: messageToRetry.paperQuotes }
 								: {}),
 						},
-						messageId
+						resolvedMessageId
 					);
 					messageToWriteToId = addChildren(
 						{
@@ -333,7 +379,7 @@
 							rootMessageId,
 						},
 						{ from: "assistant", content: "" },
-						messageId
+						resolvedMessageId
 					);
 				}
 			} else {
@@ -351,7 +397,7 @@
 						...(sentViews.length ? { dashboardViews: sentViews } : {}),
 						...(sentQuotes.length ? { paperQuotes: sentQuotes } : {}),
 					},
-					messageId
+					resolvedMessageId
 				);
 
 				if (!rootMessageId) {
@@ -371,7 +417,7 @@
 				);
 			}
 
-			const userMessage = messages.find((message) => message.id === messageId);
+			const userMessage = messages.find((message) => message.id === resolvedMessageId);
 			const messageToWriteTo = messages.find((message) => message.id === messageToWriteToId);
 			if (!messageToWriteTo) {
 				throw new Error("Message to write to not found");
@@ -399,11 +445,11 @@
 			}
 
 			const messageUpdatesIterator = await fetchMessageUpdates(
-				convId,
+				startConvId,
 				{
 					base,
 					inputs: prompt,
-					messageId,
+					messageId: resolvedMessageId,
 					isRetry,
 					...(resumeElicitationId ? { resumeElicitationId } : {}),
 					generationId: activeGenerationId,
@@ -431,7 +477,20 @@
 					error.set(err.message);
 				}
 			});
-			if (messageUpdatesIterator === undefined) return;
+			if (messageUpdatesIterator === undefined) {
+				if (
+					prompt &&
+					!isRetry &&
+					!resumeElicitationId &&
+					!$isAborted &&
+					!postLostInTransit &&
+					convId === startConvId &&
+					!draft
+				) {
+					draft = prompt;
+				}
+				return;
+			}
 
 			// Clear only attachments this send actually consumed: a direct fix
 			// request (artifact "ask to fix") empties `files` around its call and
@@ -502,47 +561,57 @@
 			}
 			console.error(err);
 		} finally {
-			writeMessageInFlight = false;
-			activeGenerationId = undefined;
-			$loading = false;
-			pending = false;
-			resuming = false;
-			// Wait for the stop request to complete before refreshing data,
-			// so the abort marker is durably written before we poll for the
-			// terminal state below.
-			if (stopRequestPromise) {
-				await stopRequestPromise.catch(() => {});
-				stopRequestPromise = undefined;
-			}
-			const stoppedHere = stopRequestedFor === convId;
-			// Only re-run the loads that actually need fresh data: the
-			// conversation page (new messages) and the sidebar list
-			// (updated title / updatedAt via client-owned store refresh).
-			// Avoids the 5 redundant bootstrap requests (models, settings, user,
-			// public-config, feature-flags) that a full invalidateAll() would trigger.
-			// When this finally runs because beforeNavigate aborted the stream
-			// ($isAborted set without a stop click), invalidating would cancel
-			// that very navigation (e.g. the "New Chat" click that triggered
-			// the abort) before the router even exposes it via `navigating`.
-			// Skip the refresh: the destination page loads its own data.
-			const abortedByNavigation = $isAborted && !stoppedHere;
-			if (!abortedByNavigation) {
-				// stop-generating returns as soon as the abort marker is written,
-				// NOT when the generating pod has persisted interrupted:true.
-				// Invalidating right away would load a non-terminal snapshot that
-				// wipes the optimistic interrupted flag and shows a stuck
-				// streaming state. Wait (bounded) for the persisted state to
-				// become terminal before refreshing.
-				if (stoppedHere) {
-					await waitForTerminalPersist(convId);
+			let sidebarRefresh: Promise<void> | undefined;
+			try {
+				writeMessageInFlight = false;
+				activeGenerationId = undefined;
+				if (!turnSettlement.hasWaiter(startConvId)) {
+					$loading = false;
 				}
-				if (droppedMidTurn()) {
-					// Not awaited: it retries for as long as the network is down.
-					void resyncTurn();
-				} else {
-					await Promise.all([safeInvalidate(UrlDependency.Conversation), convsStore.refresh()]);
+				pending = false;
+				resuming = false;
+				// Wait for the stop request to complete before refreshing data,
+				// so the abort marker is durably written before we poll for the
+				// terminal state below.
+				if (stopRequestPromise) {
+					await stopRequestPromise.catch(() => {});
+					stopRequestPromise = undefined;
 				}
+				const stoppedHere = stopRequestedFor === startConvId;
+				// Only re-run the loads that actually need fresh data: the
+				// conversation page (new messages) and the sidebar list
+				// (updated title / updatedAt via client-owned store refresh).
+				// Avoids the 5 redundant bootstrap requests (models, settings, user,
+				// public-config, feature-flags) that a full invalidateAll() would trigger.
+				// When this finally runs because beforeNavigate aborted the stream
+				// ($isAborted set without a stop click), invalidating would cancel
+				// that very navigation (e.g. the "New Chat" click that triggered
+				// the abort) before the router even exposes it via `navigating`.
+				// Skip the refresh: the destination page loads its own data.
+				const abortedByNavigation = $isAborted && !stoppedHere;
+				if (!abortedByNavigation) {
+					// stop-generating returns as soon as the abort marker is written,
+					// NOT when the generating pod has persisted interrupted:true.
+					// Invalidating right away would load a non-terminal snapshot that
+					// wipes the optimistic interrupted flag and shows a stuck
+					// streaming state. Wait (bounded) for the persisted state to
+					// become terminal before refreshing.
+					if (stoppedHere) {
+						await waitForTerminalPersist(startConvId);
+					}
+					if (droppedMidTurn()) {
+						// Not awaited: it retries for as long as the network is down.
+						void resyncTurn();
+					} else {
+						sidebarRefresh = convsStore.refresh();
+						await safeInvalidate(UrlDependency.Conversation);
+						await tick();
+					}
+				}
+			} finally {
+				turn.finish();
 			}
+			await sidebarRefresh;
 		}
 	}
 
@@ -738,6 +807,7 @@
 				? { generationId: activeGenerationId, seenContentLength: lastAssistant.content.length }
 				: undefined;
 
+		turnSettlement.cancelWaiters(convId);
 		stopRequestedFor = convId;
 		queuedInputs.takeBack();
 		$isAborted = true;
@@ -908,7 +978,9 @@
 	$effect(() => {
 		// No staleness heuristic: the reaper marks a dead run terminal, flipping this false.
 		const streaming = isConversationGenerationActive(messages);
-		if (stopRequestedFor === convId) {
+		if (waitingToSend) {
+			$loading = true;
+		} else if (stopRequestedFor === convId) {
 			$loading = false;
 		} else if (streaming) {
 			$loading = true;
@@ -940,6 +1012,7 @@
 
 		// Stop consuming here; the generation keeps running server-side and this or
 		// another tab reattaches to it on the next visit.
+		turnSettlement.cancelWaiters(convId);
 		$isAborted = true;
 		$loading = false;
 		messageUpdatesAbortController.abort();
