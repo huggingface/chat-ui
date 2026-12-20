@@ -18,15 +18,16 @@ async function startConversation(page: Page, prompt: string): Promise<void> {
 		await page.goto("/");
 		const composer = page.getByPlaceholder("Ask anything");
 		await expect(composer).toBeVisible();
-		// The send button stays disabled until the model list and session have loaded; a cold
-		// dev server can miss that first fetch, so reload once before giving up.
+		// Send stays disabled while the draft is empty, so fill first and only then wait for the
+		// app to finish loading models and session. A cold dev server can miss that first fetch,
+		// so reload once before giving up.
+		await composer.fill(prompt);
 		const send = page.getByRole("button", SEND);
 		try {
 			await expect(send).toBeEnabled({ timeout: 20_000 });
 		} catch {
 			continue;
 		}
-		await composer.fill(prompt);
 		await send.click();
 		await page.waitForURL(/\/conversation\/[a-f0-9]{24}/);
 		return;
