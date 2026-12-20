@@ -1,4 +1,5 @@
 import { preprocessMessages } from "../endpoints/preprocessMessages";
+import { dropDuplicatePreprompt } from "../endpoints/dropDuplicatePreprompt";
 
 import { generateTitleForConversation } from "./title";
 import {
@@ -141,7 +142,12 @@ async function* textGenerationWithoutTitle(
 		budget: conv.mlBudget,
 	});
 
-	const processedMessages = await preprocessMessages(messages, convId);
+	// The root system message repeats conv.preprompt; both paths below prepend the
+	// preprompt again, so drop that copy to send the system prompt only once.
+	const processedMessages = dropDuplicatePreprompt(
+		await preprocessMessages(messages, convId),
+		conv.preprompt
+	);
 	// the tool-free fallback has no state block to ride with, so it gets the stamp here
 	const fallbackMessages = turnContext
 		? withTurnContext(processedMessages, turnContext)
