@@ -1,3 +1,4 @@
+import { isStoredPrepromptCopy } from "$lib/server/endpoints/dropDuplicatePreprompt";
 import type { ObjectId } from "mongodb";
 import type {
 	ChatCompletionCreateParamsStreaming,
@@ -202,7 +203,7 @@ export async function buildRequestPrompt({
 	systemPrompt: string;
 	oaTools: OpenAiTool[];
 	builtinTools: BuiltinTool[];
-	conv: Pick<Conversation, "_id" | "plan" | "historyWindow">;
+	conv: Pick<Conversation, "_id" | "plan" | "historyWindow" | "preprompt">;
 	messageId?: string;
 	turnContext?: string;
 	stateBlock?: string;
@@ -233,7 +234,13 @@ export async function buildRequestPrompt({
 		if (systemPrompt.length > 0) {
 			const existing = prompt[0].content ?? "";
 			const existingText = typeof existing === "string" ? existing : "";
-			prompt[0].content = systemPrompt + (existingText ? "\n\n" + existingText : "");
+			// The root system message repeats the conversation's preprompt. The window
+			// below counts this leading message, so the copy can stay until here; it is
+			// replaced by the system prompt, which already contains the preprompt,
+			// instead of being appended after it.
+			prompt[0].content = isStoredPrepromptCopy(existingText, conv.preprompt)
+				? systemPrompt
+				: systemPrompt + (existingText ? "\n\n" + existingText : "");
 		}
 	} else if (systemPrompt.length > 0) {
 		prompt = [{ role: "system", content: systemPrompt }, ...prompt];

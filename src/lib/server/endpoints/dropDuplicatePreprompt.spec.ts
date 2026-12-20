@@ -1,40 +1,43 @@
 import { describe, expect, it } from "vitest";
-import { dropDuplicatePreprompt } from "./dropDuplicatePreprompt";
-import type { EndpointMessage } from "./endpoints";
+import { isStoredPrepromptCopy, isStoredPrepromptCopyOfResolved } from "./dropDuplicatePreprompt";
+import { ARTIFACTS_SYSTEM_PROMPT } from "$lib/server/textGeneration/artifacts";
 
-const msg = (from: EndpointMessage["from"], content: string): EndpointMessage =>
-	({ from, content }) as EndpointMessage;
-
-describe("dropDuplicatePreprompt", () => {
-	it("drops the root system message when it repeats the conversation preprompt", () => {
-		const messages = [
-			msg("system", "Always reply in French."),
-			msg("user", "Hello"),
-			msg("assistant", "Bonjour"),
-			msg("user", "Again"),
-		];
-		expect(dropDuplicatePreprompt(messages, "Always reply in French.")).toEqual(messages.slice(1));
+describe("isStoredPrepromptCopy", () => {
+	it("recognises the root system message that repeats the conversation preprompt", () => {
+		expect(isStoredPrepromptCopy("Always reply in French.", "Always reply in French.")).toBe(true);
+		expect(isStoredPrepromptCopy("Be brief.\n", "  Be brief.")).toBe(true);
 	});
 
-	it("ignores surrounding whitespace when comparing", () => {
-		const messages = [msg("system", "Be brief.\n"), msg("user", "Hi")];
-		expect(dropDuplicatePreprompt(messages, "  Be brief.")).toEqual(messages.slice(1));
+	it("rejects a system message that says something else", () => {
+		expect(isStoredPrepromptCopy("Answer as a pirate.", "Be brief.")).toBe(false);
 	});
 
-	it("keeps a leading system message that differs from the preprompt", () => {
-		const messages = [msg("system", "Answer as a pirate."), msg("user", "Hi")];
-		expect(dropDuplicatePreprompt(messages, "Be brief.")).toBe(messages);
+	it("rejects everything when the conversation has no preprompt", () => {
+		expect(isStoredPrepromptCopy("Imported instructions.", "")).toBe(false);
+		expect(isStoredPrepromptCopy("Imported instructions.", undefined)).toBe(false);
+		expect(isStoredPrepromptCopy("", "")).toBe(false);
+	});
+});
+
+describe("isStoredPrepromptCopyOfResolved", () => {
+	it("recognises the copy against the plain resolved preprompt", () => {
+		expect(isStoredPrepromptCopyOfResolved("Be brief.", "Be brief.")).toBe(true);
 	});
 
-	it("keeps a leading system message when the conversation has no preprompt", () => {
-		const messages = [msg("system", "Imported instructions."), msg("user", "Hi")];
-		expect(dropDuplicatePreprompt(messages, "")).toBe(messages);
-		expect(dropDuplicatePreprompt(messages, undefined)).toBe(messages);
+	it("recognises the copy when the artifacts instructions follow the preprompt", () => {
+		expect(
+			isStoredPrepromptCopyOfResolved("Be brief.", "Be brief.\n\n" + ARTIFACTS_SYSTEM_PROMPT)
+		).toBe(true);
 	});
 
-	it("leaves histories that do not start with a system message alone", () => {
-		const messages = [msg("user", "Be brief."), msg("assistant", "Ok")];
-		expect(dropDuplicatePreprompt(messages, "Be brief.")).toBe(messages);
-		expect(dropDuplicatePreprompt([], "Be brief.")).toEqual([]);
+	it("rejects a different system message, with or without artifacts", () => {
+		expect(isStoredPrepromptCopyOfResolved("Answer as a pirate.", "Be brief.")).toBe(false);
+		expect(
+			isStoredPrepromptCopyOfResolved(
+				"Answer as a pirate.",
+				"Be brief.\n\n" + ARTIFACTS_SYSTEM_PROMPT
+			)
+		).toBe(false);
+		expect(isStoredPrepromptCopyOfResolved("", "Be brief.")).toBe(false);
 	});
 });

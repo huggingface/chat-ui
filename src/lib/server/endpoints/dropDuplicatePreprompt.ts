@@ -1,28 +1,39 @@
-import type { EndpointMessage } from "./endpoints";
+import { ARTIFACTS_SYSTEM_PROMPT } from "$lib/server/textGeneration/artifacts";
 
 /**
  * Conversation creation stores the system prompt twice: as `conversation.preprompt`
- * and as the content of the root system message. At generation time the root system
- * message is part of the history and the preprompt is passed separately, and the
- * OpenAI endpoint and the tool flow prepend the preprompt to an existing leading
- * system message. Left alone, that sends the prompt twice ("<prompt>\n\n<prompt>").
+ * and as the content of the root system message. The OpenAI endpoint and the tool
+ * flow prepend the preprompt to a leading system message, so left alone the model
+ * receives the prompt twice ("<prompt>\n\n<prompt>").
  *
- * Drop the leading system message when it only repeats the conversation's preprompt,
- * so the preprompt reaches the model once. Conversations saved before this fix carry
- * the same copy, so this runs at generation time rather than only at creation.
- * A leading system message that says anything else is kept and still composed
- * after the preprompt.
+ * The leading system message has to stay in the history while the history is fitted
+ * to the context window: the plain endpoint fits the history before it adds the
+ * preprompt and only reserves a fixed allowance for it, so the stored copy is what
+ * makes a large prompt count against the window. The copy is therefore removed only
+ * once the preprompt is added, after windowing, by the two functions below.
  */
-export function dropDuplicatePreprompt(
-	messages: EndpointMessage[],
+
+/** whether a leading system message only repeats the conversation's stored preprompt */
+export function isStoredPrepromptCopy(
+	systemContent: unknown,
 	conversationPreprompt: string | undefined
-): EndpointMessage[] {
-	const preprompt = typeof conversationPreprompt === "string" ? conversationPreprompt.trim() : "";
-	if (!preprompt || messages.length === 0) return messages;
+): boolean {
+	if (typeof systemContent !== "string" || typeof conversationPreprompt !== "string") return false;
+	const stored = conversationPreprompt.trim();
+	return stored.length > 0 && systemContent.trim() === stored;
+}
 
-	const first = messages[0];
-	if (first?.from !== "system" || typeof first.content !== "string") return messages;
-	if (first.content.trim() !== preprompt) return messages;
-
-	return messages.slice(1);
+/**
+ * Same check for the plain endpoint, which only receives the resolved preprompt.
+ * Outside ML Assistant mode that is the conversation's preprompt, optionally followed
+ * by the artifacts instructions, so the stored copy is recognised in both forms.
+ */
+export function isStoredPrepromptCopyOfResolved(
+	systemContent: unknown,
+	resolvedPreprompt: string
+): boolean {
+	if (isStoredPrepromptCopy(systemContent, resolvedPreprompt)) return true;
+	if (typeof systemContent !== "string") return false;
+	const stored = systemContent.trim();
+	return stored.length > 0 && resolvedPreprompt === stored + "\n\n" + ARTIFACTS_SYSTEM_PROMPT;
 }
