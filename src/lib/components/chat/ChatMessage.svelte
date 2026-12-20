@@ -763,9 +763,9 @@
 				{#if (alternatives.length > 1 && editMsdgId === null) || (!loading && !editMode)}
 					{#if !readOnly}
 						<button
-							class="hidden h-5 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-gray-400 group-hover:flex hover:flex hover:bg-gray-100 hover:text-gray-500 lg:-right-2 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-300 {isTapped
-								? '[@media(hover:none)]:flex'
-								: ''}"
+							class="pointer-events-none flex h-5 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-gray-400 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-gray-100 hover:text-gray-500 focus:pointer-events-auto focus:opacity-100 lg:-right-2 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-300 {isTapped
+								? '[@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'
+								: '[@media(hover:none)]:hidden'}"
 							title="Edit"
 							type="button"
 							onclick={() => {
@@ -778,9 +778,9 @@
 						</button>
 					{/if}
 					<button
-						class="hidden h-5 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs group-hover:flex hover:flex hover:bg-gray-100 lg:-right-2 dark:hover:bg-gray-800 {isTapped
-							? '[@media(hover:none)]:flex'
-							: ''} {isUserMsgCopied
+						class="pointer-events-none flex h-5 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-gray-100 focus:pointer-events-auto focus:opacity-100 lg:-right-2 dark:hover:bg-gray-800 {isTapped
+							? '[@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'
+							: '[@media(hover:none)]:hidden'} {isUserMsgCopied
 							? 'text-green-500 dark:text-green-400'
 							: 'text-gray-400 hover:text-gray-500 dark:text-gray-400 dark:hover:text-gray-300'}"
 						title="Copy to clipboard"
