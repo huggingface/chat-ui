@@ -105,6 +105,8 @@ envVars:
   MODELS: >
     [
       { "id": "omni", "supportsArtifacts": true },
+      { "id": "PrimeIntellect/INTELLECT-4", "description": "284B MoE post-trained from DeepSeek V4 Flash for long-horizon agentic work.", "supportsReasoning": true, "supportsArtifacts": true },
+      { "id": "meta-models/Muse-Glimmer-1.5-30B", "description": "Dense 30B vision-language model for agentic coding with 1M context.", "supportsReasoning": true },
       { "id": "mistralai/NemoChonk-Flash-422B-A24B-Preview", "description": "Mistral 5 Flash preview, multimodal 422B MoE for agentic coding, 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "mistralai/NemoChonk-Nano-95B-A7B-Preview", "description": "Mistral 5 Nano preview, multimodal 95B MoE with 7B active, 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "CohereLabs/c4ai-command-a-03-2025", "description": "111B Command A for enterprise agents, tool use, and multilingual RAG.", "supportsArtifacts": true },
