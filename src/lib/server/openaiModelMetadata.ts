@@ -1,3 +1,6 @@
+import type { ReasoningEffort } from "$lib/types/Settings";
+import { REASONING_EFFORTS, isReasoningEffort } from "$lib/utils/reasoningEffort";
+
 export interface OpenAIModelEntry {
 	id: string;
 	name?: unknown;
@@ -23,6 +26,7 @@ export interface DiscoveredModelMetadata {
 	supportsImageInput: boolean;
 	supportsTools: boolean;
 	supportsReasoning: boolean;
+	reasoningEfforts: ReasoningEffort[] | undefined;
 }
 
 const IMAGE_CAPABILITIES = new Set(["image", "images", "vision"]);
@@ -80,8 +84,12 @@ export function extractOpenAIModelMetadata(
 		? Math.min(...reportedContexts)
 		: asPositiveInt(model.context_length);
 
-	const reasoningEfforts = asLowercaseStrings(model.reasoning_efforts);
-	const supportsReasoning = reasoningEfforts.some((effort) => effort !== "none");
+	const advertisedEfforts = new Set(
+		asLowercaseStrings(model.reasoning_efforts).filter(isReasoningEffort)
+	);
+	const matchedEfforts = REASONING_EFFORTS.filter((effort) => advertisedEfforts.has(effort));
+	const reasoningEfforts = matchedEfforts.length > 0 ? matchedEfforts : undefined;
+	const supportsReasoning = Boolean(reasoningEfforts);
 
 	return {
 		displayName,
@@ -89,5 +97,6 @@ export function extractOpenAIModelMetadata(
 		supportsImageInput,
 		supportsTools,
 		supportsReasoning,
+		reasoningEfforts,
 	};
 }

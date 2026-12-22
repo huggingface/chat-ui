@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { extractOpenAIModelMetadata } from "./openaiModelMetadata";
+import { resolveReasoningEffort } from "$lib/utils/reasoningEffort";
 
 describe("extractOpenAIModelMetadata", () => {
 	it("preserves HF Router per-provider aggregation and id display name", () => {
@@ -23,10 +24,11 @@ describe("extractOpenAIModelMetadata", () => {
 			supportsImageInput: true,
 			supportsTools: true,
 			supportsReasoning: false,
+			reasoningEfforts: undefined,
 		});
 	});
 
-	it("discovers name, context_length, capabilities, and reasoning_efforts from OpenAI-compatible endpoints", () => {
+	it("discovers name, context_length, capabilities, and supported reasoning_efforts from OpenAI-compatible endpoints", () => {
 		const multimodalModel = extractOpenAIModelMetadata(
 			{
 				id: "deepseek-v4.1-flash-1214",
@@ -44,6 +46,7 @@ describe("extractOpenAIModelMetadata", () => {
 			supportsImageInput: true,
 			supportsTools: true,
 			supportsReasoning: true,
+			reasoningEfforts: ["low", "high"],
 		});
 
 		const textOnlyModel = extractOpenAIModelMetadata(
@@ -63,6 +66,7 @@ describe("extractOpenAIModelMetadata", () => {
 			supportsImageInput: false,
 			supportsTools: true,
 			supportsReasoning: true,
+			reasoningEfforts: ["low", "high"],
 		});
 	});
 
@@ -73,6 +77,7 @@ describe("extractOpenAIModelMetadata", () => {
 			supportsImageInput: false,
 			supportsTools: false,
 			supportsReasoning: false,
+			reasoningEfforts: undefined,
 		});
 
 		expect(
@@ -82,7 +87,7 @@ describe("extractOpenAIModelMetadata", () => {
 					name: "   ",
 					context_length: 0,
 					capabilities: { vision: true },
-					reasoning_efforts: ["none"],
+					reasoning_efforts: ["none", "max"],
 				},
 				{ isHFRouter: false }
 			)
@@ -92,6 +97,22 @@ describe("extractOpenAIModelMetadata", () => {
 			supportsImageInput: false,
 			supportsTools: false,
 			supportsReasoning: false,
+			reasoningEfforts: undefined,
 		});
+	});
+});
+
+describe("resolveReasoningEffort", () => {
+	it("constrains requested effort to advertised values and omits unsupported selections", () => {
+		expect(resolveReasoningEffort("low", ["low", "high"])).toBe("low");
+		expect(resolveReasoningEffort("high", ["low", "high"])).toBe("high");
+		expect(resolveReasoningEffort("medium", ["low", "high"])).toBeUndefined();
+		expect(resolveReasoningEffort(undefined, ["low", "high"])).toBeUndefined();
+	});
+
+	it("allows all standard efforts when supportedEfforts is omitted", () => {
+		expect(resolveReasoningEffort("low", undefined)).toBe("low");
+		expect(resolveReasoningEffort("medium", undefined)).toBe("medium");
+		expect(resolveReasoningEffort("high", undefined)).toBe("high");
 	});
 });

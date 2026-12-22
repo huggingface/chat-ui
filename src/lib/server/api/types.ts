@@ -1,4 +1,5 @@
 import type { BackendModel } from "$lib/server/models";
+import type { ReasoningEffort } from "$lib/types/Settings";
 
 // List shape: intentionally excludes `providers` (~60KB across all models) and
 // `parameters` — no list consumer reads them, and the whole list is SSR-inlined
@@ -19,6 +20,7 @@ export type GETModelsResponse = Array<{
 	multimodalAcceptedMimetypes?: string[];
 	supportsTools: boolean;
 	supportsReasoning: boolean;
+	reasoningEfforts?: ReasoningEffort[];
 	supportsArtifacts: boolean;
 	unlisted: boolean;
 	hasInferenceAPI: boolean;

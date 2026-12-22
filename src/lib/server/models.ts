@@ -94,6 +94,12 @@ const modelConfig = z.object({
 	// `preservesReasoning`, which defaults on and is derived, not opted into.
 	supportsReasoning: z.boolean().default(false),
 	/**
+	 * Optional subset of reasoning_effort values advertised by the upstream
+	 * `/v1/models` endpoint (e.g. `["low", "high"]`). When present, both the
+	 * UI selector and outgoing completion requests are constrained to these values.
+	 */
+	reasoningEfforts: z.array(z.enum(["low", "medium", "high"])).optional(),
+	/**
 	 * Whether the model may be sent its own prior reasoning back. Derived from
 	 * the id (see reasoningPolicy.ts) when the config says nothing; an explicit
 	 * entry here wins, so a backend needing the opposite can say so per model.
@@ -295,8 +301,14 @@ const buildModels = async (): Promise<ProcessedModel[]> => {
 				logoUrl = `https://huggingface.co/api/avatars/${encodeURIComponent(org)}`;
 			}
 
-			const { displayName, contextLength, supportsImageInput, supportsTools, supportsReasoning } =
-				extractOpenAIModelMetadata(m, { isHFRouter });
+			const {
+				displayName,
+				contextLength,
+				supportsImageInput,
+				supportsTools,
+				supportsReasoning,
+				reasoningEfforts,
+			} = extractOpenAIModelMetadata(m, { isHFRouter });
 			return {
 				id: m.id,
 				name: m.id,
@@ -312,6 +324,7 @@ const buildModels = async (): Promise<ProcessedModel[]> => {
 				multimodalAcceptedMimetypes: supportsImageInput ? ["image/*"] : undefined,
 				supportsTools,
 				supportsReasoning,
+				reasoningEfforts,
 				endpoints: [
 					{
 						type: "openai" as const,
