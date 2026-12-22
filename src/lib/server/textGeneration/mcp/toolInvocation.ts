@@ -587,6 +587,9 @@ export async function* executeToolCalls({
 					signal: abortSignal,
 					timeoutMs: effectiveTimeoutMs,
 					...(clientKind ? { clientKind } : {}),
+					retryOnDisconnect:
+						mappingEntry.annotations?.readOnlyHint === true ||
+						mappingEntry.annotations?.idempotentHint === true,
 					...(elicitationSink && !elicitation?.headless
 						? { elicitation: { sink: elicitationSink, toolUuid: p.uuid } }
 						: {}),

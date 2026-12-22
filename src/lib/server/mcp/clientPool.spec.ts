@@ -119,6 +119,14 @@ describe("clients of different kinds", () => {
 		expect((intern as unknown as { kind: string }).kind).toBe("intern");
 	});
 
+	it("evicts only the kind that failed", async () => {
+		const server = { name: "Evict", url: "https://evict-one-kind.example/mcp" };
+		const session = await getClient(server, undefined, undefined, "session");
+		const intern = await getClient(server, undefined, undefined, "intern");
+		expect(evictFromPool(server, undefined, "intern")).toBe(intern);
+		expect(await getClient(server, undefined, undefined, "session")).toBe(session);
+	});
+
 	it("still pools within a kind", async () => {
 		// Its own server: the pool is module-level and outlives a test, so a
 		// shared URL would answer from an earlier case's connection.

@@ -53,12 +53,13 @@ async function drain(
 		headless?: boolean;
 	},
 	builtinTools?: BuiltinTool[],
-	guard?: import("./toolGuard").ToolCallGuard
+	guard?: import("./toolGuard").ToolCallGuard,
+	mapping: Parameters<typeof executeToolCalls>[0]["mapping"] = MAPPING
 ) {
 	const events = [];
 	for await (const event of executeToolCalls({
 		calls,
-		mapping: MAPPING,
+		mapping,
 		servers: SERVERS,
 		parseArgs: parseToolArguments,
 		toPrimitive,
@@ -165,6 +166,16 @@ describe("executeToolCalls", () => {
 			tool_call_id: "call_1",
 			content: "Error: connection refused",
 		});
+	});
+
+	it.each([
+		[undefined, false],
+		[{ readOnlyHint: true }, true],
+		[{ idempotentHint: true }, true],
+	])("with annotations %o sets retryOnDisconnect to %s", async (annotations, expected) => {
+		const mapping = { do_thing: { ...MAPPING.do_thing, annotations } };
+		await drain([CALL], undefined, undefined, undefined, mapping);
+		expect(mcpMock.callMcpTool.mock.calls[0]?.[3]).toMatchObject({ retryOnDisconnect: expected });
 	});
 });
 
