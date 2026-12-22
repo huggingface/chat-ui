@@ -25,10 +25,10 @@
 
 	const settings = useSettingsStore();
 
-	let effectivePreset = $derived(resolveReasoningEffort(presetEffort, supportedEfforts));
 	let current = $derived(
-		effectivePreset ??
-			resolveReasoningEffort($settings.reasoningEffortOverrides?.[modelId], supportedEfforts)
+		presetEffort
+			? resolveReasoningEffort(presetEffort, supportedEfforts)
+			: resolveReasoningEffort($settings.reasoningEffortOverrides?.[modelId], supportedEfforts)
 	);
 	let label = $derived(current ? capitalize(current) : "Default");
 
@@ -62,7 +62,7 @@
 	);
 </script>
 
-{#if effectivePreset}
+{#if presetEffort}
 	<span title="Set by ML Intern mode">Effort: {label}</span>
 {:else}
 	<DropdownMenu.Root>
