@@ -25,4 +25,11 @@ describe("mimeMatchesAllowlist", () => {
 	it("rejects everything on an empty allowlist", () => {
 		expect(mimeMatchesAllowlist("image/png", [])).toBe(false);
 	});
+
+	it("ignores casing, whitespace and parameters", () => {
+		expect(mimeMatchesAllowlist("IMAGE/PNG", ["image/*"])).toBe(true);
+		expect(mimeMatchesAllowlist("image/png; charset=binary", ["image/png"])).toBe(true);
+		expect(mimeMatchesAllowlist("image/png", [" Image/PNG "])).toBe(true);
+		expect(mimeMatchesAllowlist("IMAGE/PNG", ["text/*"])).toBe(false);
+	});
 });
