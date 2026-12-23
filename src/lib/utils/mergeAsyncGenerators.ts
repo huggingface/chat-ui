@@ -19,18 +19,30 @@ export async function* mergeAsyncGenerators<T, TReturn>(
 		);
 	}
 
-	while (promises.size) {
-		const { gen, value, done } = await Promise.race(promises.values());
-		if (done) {
-			results.set(gen, value as TReturn);
-			promises.delete(gen);
-		} else {
-			promises.set(
-				gen,
-				gen.next().then((result) => ({ gen, ...result }))
-			);
-			yield value as T;
+	try {
+		while (promises.size) {
+			const { gen, value, done } = await Promise.race(promises.values());
+			if (done) {
+				results.set(gen, value as TReturn);
+				promises.delete(gen);
+			} else {
+				promises.set(
+					gen,
+					gen.next().then((result) => ({ gen, ...result }))
+				);
+				yield value as T;
+			}
 		}
+	} finally {
+		// The consumer stopped early or a generator threw: close the ones still
+		// running so their finally blocks (cleanup, billing, timers) run instead
+		// of leaving them suspended at their next yield.
+		const pending = [...promises.entries()];
+		promises.clear();
+		await Promise.allSettled([
+			...pending.map(([, promise]) => promise.catch(() => undefined)),
+			...pending.map(([gen]) => gen.return(undefined as TReturn)),
+		]);
 	}
 
 	const orderedResults = generators.map((gen) => results.get(gen) as TReturn);
