@@ -38,10 +38,8 @@ import { clearOutOfCredits, markOutOfCredits } from "$lib/server/outOfCredits";
 import { stampMlHarness } from "$lib/server/mlAssistantHarness";
 import { ML_ASSISTANT_EFFORT } from "$lib/constants/mlAssistant";
 import { logger } from "$lib/server/logger.js";
-import {
-	compressUpdatesForStorage,
-	messageForStorage,
-} from "$lib/server/generation/compressUpdates";
+import { compressUpdatesForStorage } from "$lib/server/generation/compressUpdates";
+import { generationMessageUpdate } from "$lib/server/generation/generationMessageUpdate";
 import { restoreRunningShape } from "$lib/utils/messageShape";
 import { applyUpdateToMessage } from "$lib/server/generation/applyUpdate";
 import { AbortRegistry } from "$lib/server/abortRegistry";
@@ -526,18 +524,17 @@ export async function generateConversationResponse({
 
 	let generationWriter: GenerationWriter | undefined;
 
-	const persistConversation = async () => {
-		// This rewrites the whole messages array, so stamp materializedSeq from the same
-		// synchronous instant as the content below, or a reader resumes from a stale point
-		// and replays text the message already contains.
-		if (generationWriter && messageToWriteTo) {
+	const persistMessage = async () => {
+		// Capture the sequence and content together so a reader never replays saved tokens.
+		if (generationWriter) {
 			messageToWriteTo.materializedSeq = generationWriter.currentSeq();
 		}
-		const messagesForSave = conv.messages.map(messageForStorage);
-
 		await collections.conversations.updateOne(
-			{ _id: convId },
-			{ $set: { messages: messagesForSave, title: conv.title, updatedAt: new Date() } }
+			{
+				_id: convId,
+				messages: { $elemMatch: { id: messageToWriteTo.id, generationId: effectiveGenerationId } },
+			},
+			generationMessageUpdate(messageToWriteTo)
 		);
 	};
 
@@ -786,7 +783,7 @@ export async function generateConversationResponse({
 					// what let a failed save resume one parked wait three times.
 					if (claimedResume) {
 						const { finishElicitationResume } = await import("$lib/server/mcp/elicitation");
-						await persistConversation();
+						await persistMessage();
 						await finishElicitationResume(claimedResume);
 					}
 				}
@@ -925,7 +922,7 @@ export async function generateConversationResponse({
 			// alive to the reaper, until the process restarted.
 			let saveError: unknown;
 			try {
-				await persistConversation();
+				await persistMessage();
 			} catch (err) {
 				saveError = err;
 				hasError = true;
@@ -976,7 +973,7 @@ export async function generateConversationResponse({
 		async cancel() {
 			if (doneStreaming) return;
 			clientDetached = true;
-			await persistConversation();
+			await persistMessage();
 		},
 	});
 
