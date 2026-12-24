@@ -14,7 +14,7 @@ import type { QueuedInput } from "$lib/types/QueuedInput";
 import type { User } from "$lib/types/User";
 import { submitElicitationAnswer, type SubmitResult } from "$lib/server/mcp/elicitation";
 import { kickAnsweredAsk } from "$lib/server/generation/askResume";
-import { turnAbandoned } from "$lib/server/generation/turnState";
+import { abandonParkedTurn } from "$lib/server/generation/abandonParkedTurn";
 import { assertOwns, ownerFilter, owns } from "./owner";
 import type { RunId, RunRef, TurnInput } from "./types";
 
@@ -187,42 +187,9 @@ export async function stopRun(opts: {
 		locals: opts.locals,
 		request: new Request("http://run.internal/stop", { method: "POST" }),
 	});
-	const now = new Date();
-	await collections.parkedCalls.updateMany(
-		{ conversationId, status: "waiting" },
-		{ $set: { status: "abandoned", abandonedReason: reason, updatedAt: now } }
-	);
-	await collections.mcpElicitations.updateMany(
-		{ conversationId, status: "pending" },
-		{
-			$set: {
-				status: "resolved",
-				action: "cancel",
-				resolution: "aborted",
-				resolvedAt: now,
-				updatedAt: now,
-				resume: { status: "abandoned", takenAt: now, attempts: 0, abandonedReason: reason },
-			},
-		}
-	);
-	const parked = await collections.turnStates.findOne({
-		conversationId,
-		status: { $in: ["waiting", "awaiting_input"] },
-	});
-	// the update goes into the message too, the web reads a turn state from there
-	const failed =
-		parked &&
-		(await turnAbandoned(conversationId, parked.messageId, reason, ["waiting", "awaiting_input"]));
-	if (parked && failed) {
-		await collections.abortedGenerations.deleteOne({ conversationId, updatedAt: { $lte: now } });
-		await collections.conversations.updateOne(
-			{ _id: conversationId, "messages.id": parked.messageId },
-			{
-				$set: { "messages.$.interrupted": true, "messages.$.updatedAt": now, updatedAt: now },
-				$push: { "messages.$.updates": failed },
-			} as never
-		);
-	}
+	// stopConversation already abandons parked rows and questions; this pass
+	// catches anything parked in between, under this stop's own reason.
+	await abandonParkedTurn(conversationId, reason);
 }
 
 /**

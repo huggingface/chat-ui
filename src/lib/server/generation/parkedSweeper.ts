@@ -43,6 +43,8 @@ import { offloadStoredToolImages } from "$lib/server/files/toolImages";
 import { takeQueuedInputs } from "$lib/server/queuedInputs/deliver";
 import { restoreRunningShape } from "$lib/utils/messageShape";
 import { decryptSessionOauth } from "$lib/server/sessionOauth";
+import { AbortRegistry } from "$lib/server/abortRegistry";
+import { clearStaleStopMarker, watchStopMarker } from "./stopMarker";
 
 const SWEEP_BATCH = 5;
 /** A row this many attempts deep is not going to resume; stop burning turns on it. */
@@ -359,6 +361,14 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 	const promptedAt = new Date();
 	const abortController = new AbortController();
 
+	// A stop from before this resume was announced is stale; one from during
+	// it is not. Clear before the generationId stamp below announces the run
+	// (see stopMarker), then register + watch like a fresh run does — without
+	// this, Stop could not reach a resumed turn at all.
+	await clearStaleStopMarker(conv._id);
+	AbortRegistry.getInstance().register(conv._id.toString(), abortController);
+	const stopWatching = watchStopMarker(conv._id, abortController);
+
 	// The browser finds a running turn through the last assistant message's
 	// generationId. A resumed run that leaves the parked turn's id in place is
 	// invisible: its output only appears on a manual refresh.
@@ -513,17 +523,32 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 		if (endedUpdate) apply(endedUpdate);
 		turnClosed = Boolean(endedUpdate);
 	} catch (err) {
-		hasError = true;
-		logger.error({ err, parkedCallId: park.parkedCallId }, "[parked] resumed turn failed");
+		// A Stop surfaces as a throw from the provider call; that is not a failure.
+		const aborted = abortController.signal.aborted;
+		hasError = !aborted;
 		const errorMessage = err instanceof Error ? err.message : "The resumed turn failed.";
-		apply({
-			type: MessageUpdateType.Status,
-			status: MessageUpdateStatus.Error,
-			message: errorMessage,
-		});
-		const failedUpdate = await turnEnded(turnKey, { failed: true, error: errorMessage });
+		if (!aborted) {
+			logger.error({ err, parkedCallId: park.parkedCallId }, "[parked] resumed turn failed");
+			apply({
+				type: MessageUpdateType.Status,
+				status: MessageUpdateStatus.Error,
+				message: errorMessage,
+			});
+		}
+		const failedUpdate = await turnEnded(
+			turnKey,
+			aborted ? { failed: false } : { failed: true, error: errorMessage }
+		);
 		if (failedUpdate) apply(failedUpdate);
 		turnClosed = Boolean(failedUpdate);
+	} finally {
+		stopWatching();
+		AbortRegistry.getInstance().unregister(conv._id.toString(), abortController);
+		if (abortController.signal.aborted) {
+			await collections.abortedGenerations
+				.deleteOne({ conversationId: conv._id })
+				.catch((err) => logger.warn({ err }, "[parked] failed to consume stop marker"));
+		}
 	}
 
 	// Settled before the save: the run is over, so a re-claim could only repeat
@@ -587,7 +612,9 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 			if (failedUpdate) apply(failedUpdate);
 		}
 	} finally {
-		await writer.finish({ status: hasError ? "error" : "completed" });
+		await writer.finish({
+			status: hasError ? "error" : abortController.signal.aborted ? "interrupted" : "completed",
+		});
 	}
 	if (turnClosed && isMlAssistantConversation(conv)) {
 		const { kickQueuedTurn } = await import("$lib/server/queuedInputs/drain");

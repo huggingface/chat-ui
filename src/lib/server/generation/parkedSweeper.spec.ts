@@ -9,6 +9,8 @@ import {
 	wakeParkedCallEarly,
 } from "./parkedSweeper";
 import { turnWaiting } from "./turnState";
+import { abortRunningTurn } from "./stopConversation";
+import { AbortRegistry } from "$lib/server/abortRegistry";
 import { submitElicitationAnswer } from "$lib/server/mcp/elicitation";
 import type { ParkedCall } from "$lib/types/ParkedCall";
 import type { McpElicitation } from "$lib/types/McpElicitation";
@@ -200,6 +202,7 @@ afterEach(async () => {
 	await collections.generations.deleteMany({});
 	await collections.generationEvents.deleteMany({});
 	await collections.mcpElicitations.deleteMany({});
+	await collections.abortedGenerations.deleteMany({});
 	await collections.queuedInputs.deleteMany({});
 	await collections.conversations.deleteMany({ title: { $in: ["abandoned turn", RESUMED_TITLE] } });
 });
@@ -669,6 +672,109 @@ describe("resuming a parked wait", () => {
 			(await collections.mcpElicitations.findOne({ elicitationId: "r-mine" }))?.expiresAt
 		).toBeInstanceOf(Date);
 		await collections.mlReviews.deleteMany({ conversationId: row.conversationId });
+	});
+});
+
+describe("stopping a parked turn", () => {
+	it("abandons the waiting park and pending question, closes the turn, and leaves nothing to resurrect", async () => {
+		// A parked turn has no live producer to notice the abort, so Stop must
+		// abandon what it is waiting on — otherwise the sweep resumes the
+		// stopped turn at `resumeAt` with full model and tool side effects.
+		const row = park();
+		await seedParkedTurn(row);
+		await collections.mcpElicitations.insertOne({
+			_id: new ObjectId(),
+			elicitationId: "q-stop",
+			conversationId: row.conversationId,
+			generationId: "gen-old",
+			status: "pending",
+			request: {
+				elicitationId: "q-stop",
+				server: "assistant",
+				mode: "form",
+				message: "Which?",
+				fields: [],
+			},
+			pending: { kind: "ask", messageId: row.messageId, toolCallId: "call-2", toolUuid: "uuid-2" },
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+
+		await abortRunningTurn(row.conversationId);
+
+		expect(await collections.parkedCalls.findOne({ _id: row._id })).toMatchObject({
+			status: "abandoned",
+			abandonedReason: "Stopped by the user",
+		});
+		expect(await collections.mcpElicitations.findOne({ elicitationId: "q-stop" })).toMatchObject({
+			status: "resolved",
+			action: "cancel",
+			resolution: "aborted",
+			resume: { status: "abandoned", abandonedReason: "Stopped by the user" },
+		});
+		const state = await collections.turnStates.findOne({ conversationId: row.conversationId });
+		expect(state?.status).toBe("failed");
+		const message = await storedAssistant(row);
+		expect(message?.interrupted).toBe(true);
+		expect(message?.updates?.at(-1)).toMatchObject({ type: "turnState", state: "failed" });
+		// The stop marker is consumed by the abandon, so it cannot abort the next turn.
+		expect(
+			await collections.abortedGenerations.findOne({ conversationId: row.conversationId })
+		).toBeNull();
+
+		await sweepParkedCalls();
+		expect(generation.runs).toHaveLength(0);
+	});
+});
+
+describe("stopping a resumed turn", () => {
+	/** Starts a resume whose run blocks until its abort signal fires. */
+	async function resumeUntilRunning(row: ParkedCall) {
+		let sawAbort = false;
+		generation.run = async function* (ctx) {
+			yield { type: MessageUpdateType.Stream, token: "working" };
+			await new Promise<void>((resolve) => {
+				ctx.abortController.signal.addEventListener("abort", () => resolve(), { once: true });
+			});
+			sawAbort = ctx.abortController.signal.aborted;
+		};
+		const running = resumeParkedCall(row);
+		while (generation.runs.length === 0) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		return { running, sawAbort: () => sawAbort };
+	}
+
+	it("the in-process registry abort reaches the resumed run", async () => {
+		const row = park();
+		await seedParkedTurn(row);
+		const { running, sawAbort } = await resumeUntilRunning(row);
+
+		AbortRegistry.getInstance().abort(row.conversationId.toString());
+		await running;
+
+		expect(sawAbort()).toBe(true);
+		expect((await collections.parkedCalls.findOne({ _id: row._id }))?.status).toBe("resumed");
+	});
+
+	it("a stop marker reaches the resumed run from another pod", async () => {
+		const row = park();
+		await seedParkedTurn(row);
+		const { running, sawAbort } = await resumeUntilRunning(row);
+
+		await collections.abortedGenerations.insertOne({
+			_id: new ObjectId(),
+			conversationId: row.conversationId,
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+		await running;
+
+		expect(sawAbort()).toBe(true);
+		// The aborted resume consumes the marker, like a fresh run's finalize does.
+		expect(
+			await collections.abortedGenerations.findOne({ conversationId: row.conversationId })
+		).toBeNull();
 	});
 });
 

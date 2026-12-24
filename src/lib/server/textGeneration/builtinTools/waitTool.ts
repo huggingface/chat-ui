@@ -106,6 +106,11 @@ export function createWaitTool({ serviceEvents }: { serviceEvents: boolean }): B
 				// Nothing to resume into; better to say so than to park a turn nothing can wake.
 				return { error: "Waiting is not available in this context. Continue without it." };
 			}
+			if (ctx.abortSignal?.aborted) {
+				// The user already stopped this turn; parking now would resurrect
+				// it at `resumeAt` with nobody left to stop it again.
+				return { error: "The user stopped this turn, so the wait was not started." };
+			}
 
 			// delivery only reaches a parked turn, an end before this call would sit out the whole wait
 			if (serviceEvents) {
@@ -136,9 +141,10 @@ export function createWaitTool({ serviceEvents }: { serviceEvents: boolean }): B
 			}
 
 			const parkedCallId = randomUUID();
+			const parkedRowId = new ObjectId();
 			const now = new Date();
 			await collections.parkedCalls.insertOne({
-				_id: new ObjectId(),
+				_id: parkedRowId,
 				parkedCallId,
 				conversationId: ctx.conversationId,
 				...(ctx.generationId ? { generationId: ctx.generationId } : {}),
@@ -155,6 +161,23 @@ export function createWaitTool({ serviceEvents }: { serviceEvents: boolean }): B
 				createdAt: now,
 				updatedAt: now,
 			});
+
+			// A stop that landed between the check above and the insert missed
+			// the abandon pass in the stop path; close this row ourselves
+			// instead of leaving a live park behind a stopped turn.
+			if (ctx.abortSignal?.aborted) {
+				await collections.parkedCalls.updateOne(
+					{ _id: parkedRowId, status: "waiting" },
+					{
+						$set: {
+							status: "abandoned",
+							abandonedReason: "Stopped by the user",
+							updatedAt: new Date(),
+						},
+					}
+				);
+				return { error: "The user stopped this turn, so the wait was not started." };
+			}
 
 			logger.info(
 				{ parkedCallId, conversationId: ctx.conversationId.toString(), seconds: clamped, reason },

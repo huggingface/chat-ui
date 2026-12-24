@@ -98,6 +98,21 @@ describe("the wait tool", () => {
 		expect(await collections.parkedCalls.countDocuments({})).toBe(0);
 	});
 
+	it("does not park when the turn was already stopped", async () => {
+		// The stop landed before the call: parking now would resurrect the
+		// turn at `resumeAt`, after the user already said stop.
+		const controller = new AbortController();
+		controller.abort();
+
+		const outcome = await waitBuiltin.execute(
+			{ seconds: 60, reason: "training job" },
+			ctx({ abortSignal: controller.signal })
+		);
+
+		expect(outcome).toHaveProperty("error");
+		expect(await collections.parkedCalls.countDocuments({})).toBe(0);
+	});
+
 	it("stops a wait-loop from replacing the poll-loop", async () => {
 		// Park, resume, park again costs a turn each time and never returns to the
 		// user. This is the same ceiling the repetition guard puts on tool calls.
