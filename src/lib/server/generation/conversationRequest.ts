@@ -1,3 +1,4 @@
+import { MAX_CHAT_ATTACHMENT_BYTES } from "$lib/constants/attachments";
 import { offloadStoredToolImages } from "$lib/server/files/toolImages";
 import { authCondition } from "$lib/server/auth";
 import { collections } from "$lib/server/database";
@@ -305,7 +306,7 @@ export async function generateConversationResponse({
 
 	// check sizes
 	// todo: make configurable
-	if (b64Files.some((file) => file.size > 10 * 1024 * 1024)) {
+	if (b64Files.some((file) => file.size > MAX_CHAT_ATTACHMENT_BYTES)) {
 		error(413, "File too large, should be <10MB");
 	}
 
