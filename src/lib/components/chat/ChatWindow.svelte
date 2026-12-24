@@ -1745,6 +1745,7 @@
 							<ThinkingEffortChip
 								modelId={currentModel.id}
 								presetEffort={mlModeOn ? ML_ASSISTANT_EFFORT : undefined}
+								supportedEfforts={currentModel.reasoningEfforts}
 							/>
 						</div>
 					{/if}

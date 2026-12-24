@@ -22,6 +22,7 @@ import { createHistoryWindow, historyCost, windowLimitChars } from "../utils/his
 import type { ToolImageReader } from "../utils/toolImages";
 import { injectPlanState, PLAN_TOOL_NAME } from "../builtinTools/planTool";
 import type { BuiltinTool } from "../builtinTools";
+import { resolveReasoningEffort } from "$lib/utils/reasoningEffort";
 
 /*
  * What the model is sent for a round, shared by runMcpFlow and the decision evals
@@ -106,6 +107,7 @@ export function completionRequestBase({
 	maxTokens,
 	tools,
 	reasoningEffort,
+	supportedReasoningEfforts,
 }: {
 	model: string;
 	provider?: string;
@@ -113,6 +115,7 @@ export function completionRequestBase({
 	maxTokens?: number;
 	tools: OpenAiTool[];
 	reasoningEffort?: "low" | "medium" | "high";
+	supportedReasoningEfforts?: readonly ("low" | "medium" | "high")[];
 }): CompletionBase {
 	const stopSequences =
 		typeof parameters?.stop === "string"
@@ -120,6 +123,10 @@ export function completionRequestBase({
 			: Array.isArray(parameters?.stop)
 				? (parameters.stop as string[])
 				: undefined;
+	const effectiveReasoningEffort = resolveReasoningEffort(
+		reasoningEffort,
+		supportedReasoningEfforts
+	);
 	return {
 		// e.g. "model:fastest" or "model:together"
 		model: provider && provider !== "auto" ? `${model}:${provider}` : model,
@@ -138,7 +145,7 @@ export function completionRequestBase({
 		max_tokens: typeof maxTokens === "number" ? maxTokens : undefined,
 		tools,
 		tool_choice: "auto",
-		...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+		...(effectiveReasoningEffort ? { reasoning_effort: effectiveReasoningEffort } : {}),
 	};
 }
 

@@ -7,6 +7,7 @@ import endpoints, { endpointSchema, type Endpoint } from "./endpoints/endpoints"
 import JSON5 from "json5";
 import { setMlAssistantCatalog } from "./mlAssistantModels";
 import { logger } from "$lib/server/logger";
+import { extractOpenAIModelMetadata } from "$lib/server/openaiModelMetadata";
 import { preservesReasoningByDefault } from "$lib/server/reasoningPolicy";
 import { makeRouterEndpoint } from "$lib/server/router/endpoint";
 
@@ -93,6 +94,12 @@ const modelConfig = z.object({
 	// `preservesReasoning`, which defaults on and is derived, not opted into.
 	supportsReasoning: z.boolean().default(false),
 	/**
+	 * Optional subset of reasoning_effort values advertised by the upstream
+	 * `/v1/models` endpoint (e.g. `["low", "high"]`). When present, both the
+	 * UI selector and outgoing completion requests are constrained to these values.
+	 */
+	reasoningEfforts: z.array(z.enum(["low", "medium", "high"])).optional(),
+	/**
 	 * Whether the model may be sent its own prior reasoning back. Derived from
 	 * the id (see reasoningPolicy.ts) when the config says nothing; an explicit
 	 * entry here wins, so a backend needing the opposite can say so per model.
@@ -129,26 +136,28 @@ const isHFRouter = openaiBaseUrl === "https://router.huggingface.co/v1";
 const listSchema = z
 	.object({
 		data: z.array(
-			z.object({
-				id: z.string(),
-				description: z.string().optional(),
-				providers: z
-					.array(
-						z
-							.object({
-								supports_tools: z.boolean().optional(),
-								context_length: z.number().int().positive().optional(),
-							})
-							.passthrough()
-					)
-					.optional(),
-				architecture: z
-					.object({
-						input_modalities: z.array(z.string()).optional(),
-					})
-					.passthrough()
-					.optional(),
-			})
+			z
+				.object({
+					id: z.string(),
+					description: z.string().optional(),
+					providers: z
+						.array(
+							z
+								.object({
+									supports_tools: z.boolean().optional(),
+									context_length: z.number().int().positive().optional(),
+								})
+								.passthrough()
+						)
+						.optional(),
+					architecture: z
+						.object({
+							input_modalities: z.array(z.string()).optional(),
+						})
+						.passthrough()
+						.optional(),
+				})
+				.passthrough()
 		),
 	})
 	.passthrough();
@@ -292,25 +301,18 @@ const buildModels = async (): Promise<ProcessedModel[]> => {
 				logoUrl = `https://huggingface.co/api/avatars/${encodeURIComponent(org)}`;
 			}
 
-			const inputModalities = (m.architecture?.input_modalities ?? []).map((modality) =>
-				modality.toLowerCase()
-			);
-			const supportsImageInput =
-				inputModalities.includes("image") || inputModalities.includes("vision");
-
-			// If any provider supports tools, consider the model as supporting tools
-			const supportsTools = Boolean((m.providers ?? []).some((p) => p?.supports_tools === true));
-			// Smallest window any provider offers, not the largest: with
-			// `provider: "auto"` the router picks, so a request sized for the
-			// roomiest provider would overflow whichever one actually serves it.
-			const reportedContexts = (m.providers ?? [])
-				.map((p) => p?.context_length)
-				.filter((n): n is number => typeof n === "number" && n > 0);
-			const contextLength = reportedContexts.length ? Math.min(...reportedContexts) : undefined;
+			const {
+				displayName,
+				contextLength,
+				supportsImageInput,
+				supportsTools,
+				supportsReasoning,
+				reasoningEfforts,
+			} = extractOpenAIModelMetadata(m, { isHFRouter });
 			return {
 				id: m.id,
 				name: m.id,
-				displayName: m.id,
+				displayName,
 				description: m.description,
 				logoUrl,
 				providers: m.providers,
@@ -321,6 +323,8 @@ const buildModels = async (): Promise<ProcessedModel[]> => {
 				multimodal: supportsImageInput,
 				multimodalAcceptedMimetypes: supportsImageInput ? ["image/*"] : undefined,
 				supportsTools,
+				supportsReasoning,
+				reasoningEfforts,
 				endpoints: [
 					{
 						type: "openai" as const,

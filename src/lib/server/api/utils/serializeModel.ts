@@ -25,6 +25,7 @@ export function serializeModelSummary(model: ProcessedModel): GETModelsResponse[
 		supportsTools: (model as unknown as { supportsTools?: boolean }).supportsTools ?? false,
 		supportsReasoning:
 			(model as unknown as { supportsReasoning?: boolean }).supportsReasoning ?? false,
+		reasoningEfforts: model.reasoningEfforts,
 		supportsArtifacts:
 			(model as unknown as { supportsArtifacts?: boolean }).supportsArtifacts ?? false,
 		unlisted: model.unlisted,
