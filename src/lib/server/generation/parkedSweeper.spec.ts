@@ -717,6 +717,15 @@ describe("stopping a parked turn", () => {
 		const message = await storedAssistant(row);
 		expect(message?.interrupted).toBe(true);
 		expect(message?.updates?.at(-1)).toMatchObject({ type: "turnState", state: "failed" });
+		// The transcript reads a question's resolution from this update alone;
+		// without it the cancelled question stays answerable after a reload.
+		expect(message?.updates).toContainEqual({
+			type: MessageUpdateType.Elicitation,
+			subtype: MessageElicitationUpdateType.Resolved,
+			elicitationId: "q-stop",
+			action: "cancel",
+			resolution: "aborted",
+		});
 		// The stop marker is consumed by the abandon, so it cannot abort the next turn.
 		expect(
 			await collections.abortedGenerations.findOne({ conversationId: row.conversationId })
@@ -724,6 +733,54 @@ describe("stopping a parked turn", () => {
 
 		await sweepParkedCalls();
 		expect(generation.runs).toHaveLength(0);
+	});
+
+	it("keeps the stop marker while another turn in the conversation is still running", async () => {
+		// The marker is the only stop signal a producer on another pod gets; the
+		// local registry cannot reach it.
+		const row = park();
+		await seedParkedTurn(row);
+		await collections.turnStates.insertOne({
+			_id: new ObjectId(),
+			conversationId: row.conversationId,
+			messageId: "msg-newer",
+			producerId: "gen-other-pod",
+			status: "running",
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+
+		await abortRunningTurn(row.conversationId);
+
+		expect((await collections.turnStates.findOne({ messageId: row.messageId }))?.status).toBe(
+			"failed"
+		);
+		expect(
+			await collections.abortedGenerations.findOne({ conversationId: row.conversationId })
+		).not.toBeNull();
+	});
+
+	it("keeps the stop marker for a fresh run that has not recorded its turn state yet", async () => {
+		const row = park();
+		await seedParkedTurn(row);
+		await collections.generations.insertOne({
+			_id: new ObjectId(),
+			generationId: "gen-starting",
+			conversationId: row.conversationId,
+			messageId: "msg-newer",
+			status: "running",
+			seq: 0,
+			lastHeartbeatAt: new Date(),
+			startedAt: new Date(),
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+
+		await abortRunningTurn(row.conversationId);
+
+		expect(
+			await collections.abortedGenerations.findOne({ conversationId: row.conversationId })
+		).not.toBeNull();
 	});
 });
 
