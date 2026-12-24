@@ -757,6 +757,25 @@ describe("stopping a resumed turn", () => {
 		expect((await collections.parkedCalls.findOne({ _id: row._id }))?.status).toBe("resumed");
 	});
 
+	it("stores a run stopped before its final answer as interrupted", async () => {
+		// Retry and the Slack status read the message flag; without it a stopped
+		// resume reads Finished and cannot be retried.
+		const row = park();
+		await seedParkedTurn(row);
+		const { running } = await resumeUntilRunning(row);
+
+		AbortRegistry.getInstance().abort(row.conversationId.toString());
+		await running;
+
+		const message = await storedAssistant(row);
+		expect(message?.interrupted).toBe(true);
+		expect(message?.updates).toContainEqual({
+			type: MessageUpdateType.FinalAnswer,
+			text: "working",
+			interrupted: true,
+		});
+	});
+
 	it("a stop marker reaches the resumed run from another pod", async () => {
 		const row = park();
 		await seedParkedTurn(row);

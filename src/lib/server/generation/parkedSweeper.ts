@@ -401,6 +401,7 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 		}),
 	});
 
+	let finalAnswerReceived = false;
 	const apply = (event: MessageUpdate) => {
 		const applied = applyUpdateToMessage(event, {
 			message,
@@ -409,7 +410,18 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 			isRouterModel: Boolean(model.isRouter),
 		});
 		if (applied.skipped) return;
+		if (applied.finalAnswerReceived) finalAnswerReceived = true;
 		writer.push(event);
+	};
+	// A stopped run can end without a FinalAnswer; the message flag is what
+	// retry and the Slack status read, so set it like askResume does.
+	const markInterruptedIfStopped = () => {
+		if (!abortController.signal.aborted || finalAnswerReceived) return;
+		apply({
+			type: MessageUpdateType.FinalAnswer,
+			text: message.content.slice(initialContent.length),
+			interrupted: true,
+		});
 	};
 
 	const persist = async () => {
@@ -509,6 +521,7 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 		};
 
 		for await (const event of textGeneration(ctx)) apply(event);
+		markInterruptedIfStopped();
 		// A resumed turn may park again — on another wait, or on a question. Either
 		// way this run's lifecycle closes with `finished`, matching what the route
 		// does when a fresh turn parks: the client derives liveness from the LAST
@@ -535,6 +548,7 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 				message: errorMessage,
 			});
 		}
+		markInterruptedIfStopped();
 		const failedUpdate = await turnEnded(
 			turnKey,
 			aborted ? { failed: false } : { failed: true, error: errorMessage }
