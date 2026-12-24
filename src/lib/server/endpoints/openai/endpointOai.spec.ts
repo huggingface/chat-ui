@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessageFile } from "$lib/types/Message";
 import { CLIPBOARD_MIME } from "$lib/server/textGeneration/utils/attachmentBudget";
 
@@ -64,5 +64,38 @@ describe("legacy completions", () => {
 				],
 			})
 		);
+	});
+});
+
+describe("chat completions", () => {
+	beforeEach(() => {
+		mocks.create.mockClear();
+	});
+
+	it("omits a leading system message when its content is blank", async () => {
+		const endpoint = await endpointOai({
+			type: "openai",
+			completion: "chat_completions",
+			model: {
+				id: "m",
+				name: "m",
+				parameters: {},
+			},
+		});
+
+		await endpoint({
+			messages: [
+				{ from: "system", content: "" },
+				{ from: "user", content: "Hello!" },
+			],
+			preprompt: "",
+			locals: undefined,
+		});
+
+		const [body] = mocks.create.mock.calls[0] as unknown as [
+			{ messages: Array<{ role: string }> },
+		];
+		expect(body.messages).toHaveLength(1);
+		expect(body.messages[0]?.role).toBe("user");
 	});
 });
