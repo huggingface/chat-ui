@@ -368,38 +368,50 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 	await clearStaleStopMarker(conv._id);
 	AbortRegistry.getInstance().register(conv._id.toString(), abortController);
 	const stopWatching = watchStopMarker(conv._id, abortController);
+	const releaseStop = () => {
+		stopWatching();
+		AbortRegistry.getInstance().unregister(conv._id.toString(), abortController);
+	};
 
-	// The browser finds a running turn through the last assistant message's
-	// generationId. A resumed run that leaves the parked turn's id in place is
-	// invisible: its output only appears on a manual refresh.
-	message.generationId = generationId;
-	const harness = stampMlHarness(message, conv, model);
-	await collections.conversations.updateOne(
-		{ _id: conv._id, "messages.id": message.id },
-		{
-			$set: {
-				"messages.$.generationId": generationId,
-				...(harness ? { "messages.$.harness": harness } : {}),
-				updatedAt: new Date(),
-			},
-		}
-	);
+	let writer: Awaited<ReturnType<typeof createGenerationWriter>>;
+	try {
+		// The browser finds a running turn through the last assistant message's
+		// generationId. A resumed run that leaves the parked turn's id in place is
+		// invisible: its output only appears on a manual refresh.
+		message.generationId = generationId;
+		const harness = stampMlHarness(message, conv, model);
+		await collections.conversations.updateOne(
+			{ _id: conv._id, "messages.id": message.id },
+			{
+				$set: {
+					"messages.$.generationId": generationId,
+					...(harness ? { "messages.$.harness": harness } : {}),
+					updatedAt: new Date(),
+				},
+			}
+		);
 
-	const writer = await createGenerationWriter({
-		generationId,
-		conversationId: conv._id,
-		messageId: message.id,
-		continueFromSeq: message.materializedSeq,
-		...(park.userId ? { userId: park.userId } : {}),
-		...(locals.sessionId ? { sessionId: locals.sessionId } : {}),
-		snapshot: () => ({
-			content: message.content,
-			reasoning: message.reasoning,
-			files: message.files,
-			routerMetadata: message.routerMetadata,
-			updates: compressUpdatesForStorage(message.updates),
-		}),
-	});
+		writer = await createGenerationWriter({
+			generationId,
+			conversationId: conv._id,
+			messageId: message.id,
+			continueFromSeq: message.materializedSeq,
+			...(park.userId ? { userId: park.userId } : {}),
+			...(locals.sessionId ? { sessionId: locals.sessionId } : {}),
+			snapshot: () => ({
+				content: message.content,
+				reasoning: message.reasoning,
+				files: message.files,
+				routerMetadata: message.routerMetadata,
+				updates: compressUpdatesForStorage(message.updates),
+			}),
+		});
+	} catch (err) {
+		// The run's own cleanup below never starts; without this every failed
+		// attempt leaves a registered controller and a marker poll behind.
+		releaseStop();
+		throw err;
+	}
 
 	let finalAnswerReceived = false;
 	const apply = (event: MessageUpdate) => {
@@ -556,8 +568,7 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 		if (failedUpdate) apply(failedUpdate);
 		turnClosed = Boolean(failedUpdate);
 	} finally {
-		stopWatching();
-		AbortRegistry.getInstance().unregister(conv._id.toString(), abortController);
+		releaseStop();
 		if (abortController.signal.aborted) {
 			await collections.abortedGenerations
 				.deleteOne({ conversationId: conv._id })
