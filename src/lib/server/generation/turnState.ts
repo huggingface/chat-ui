@@ -95,6 +95,29 @@ export async function turnWaiting(
 	return buildUpdate("waiting", park);
 }
 
+/**
+ * A park the producer withdrew before handing the turn off (the user stopped it
+ * while the wait was being recorded): give the turn back to that producer so its
+ * own `turnEnded` CAS closes it. CAS on this producer's `waiting` state — a stop
+ * that already abandoned it, or a producer that took it since, stands.
+ */
+export async function turnParkWithdrawn(key: TurnKey): Promise<void> {
+	await collections.turnStates
+		.updateOne(
+			{
+				conversationId: key.conversationId,
+				messageId: key.messageId,
+				producerId: key.producerId,
+				status: "waiting",
+			},
+			{
+				$set: { status: "running" satisfies TurnStatus, updatedAt: new Date() },
+				$unset: { waitUntil: "", waitReason: "" },
+			}
+		)
+		.catch((err) => logger.error({ err }, "[turnState] failed to withdraw a park"));
+}
+
 /** The turn parked on a question only the user can answer. */
 export async function turnAwaitingInput(key: TurnKey): Promise<MessageTurnStateUpdate> {
 	const now = new Date();
