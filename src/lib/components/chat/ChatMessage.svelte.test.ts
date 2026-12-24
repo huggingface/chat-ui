@@ -360,3 +360,39 @@ describe("a turn waiting on a timer", () => {
 		expect(wakeButton(true, false)).toBeNull();
 	});
 });
+
+describe("editing while a stopped reply settles", () => {
+	it("keeps the edit open on Ctrl+Enter and allows sending after reconciliation", async () => {
+		const onretry = vi.fn();
+		const { container, rerender } = render(ChatMessage, {
+			message: { id: "m1", from: "user", content: "original", children: [] },
+			editMsdgId: "m1",
+			stopping: true,
+			onretry,
+		} as never);
+		await tick();
+		const editor = container.querySelector("textarea");
+		const send = container.querySelector<HTMLButtonElement>('button[type="submit"]');
+		if (!editor || !send) throw new Error("Expected an open edit form");
+		editor.value = "revised text";
+		const submitEdit = () =>
+			editor.dispatchEvent(
+				new KeyboardEvent("keydown", {
+					key: "Enter",
+					ctrlKey: true,
+					bubbles: true,
+					cancelable: true,
+				})
+			);
+		submitEdit();
+		await tick();
+		expect(onretry).not.toHaveBeenCalled();
+		expect(send.disabled).toBe(true);
+		expect(container.querySelector("textarea")?.value).toBe("revised text");
+
+		await rerender({ stopping: false });
+		expect(send.disabled).toBe(false);
+		submitEdit();
+		expect(onretry).toHaveBeenCalledExactlyOnceWith({ id: "m1", content: "revised text" });
+	});
+});

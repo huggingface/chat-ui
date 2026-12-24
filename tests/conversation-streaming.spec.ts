@@ -116,6 +116,53 @@ test("stopping freezes the reply — it does not grow back after reload", async 
 	expect(await assistantText(page)).toBe(afterReload);
 });
 
+test("a follow-up waits for the stopped turn without losing its draft", async ({
+	page,
+	mockOpenAI,
+}) => {
+	test.setTimeout(60_000);
+	await mockOpenAI.setDefaultScenario(slowStream(100, 150));
+	const convId = await startConversation(page, "stop and follow up");
+	await expect(page.locator('[data-message-role="assistant"]').last()).toContainText("word2");
+
+	const followUp = "Please focus on rooftop gardens";
+	const composer = page.getByPlaceholder("Ask anything");
+	await composer.fill(followUp);
+	let releaseStop!: () => void;
+	const heldStop = new Promise<void>((resolve) => (releaseStop = resolve));
+	await page.route("**/stop-generating", async (route) => {
+		await heldStop;
+		await route.continue();
+	});
+	try {
+		const stopRequest = page.waitForRequest("**/stop-generating");
+		await page.getByRole("button", STOP).click();
+		await stopRequest;
+		await composer.press("Enter");
+		await expect(composer).toHaveValue(followUp);
+		await expect(page.getByRole("button", SEND)).toBeDisabled();
+		await mockOpenAI.setScenario(convId, {
+			content: ["Rooftop gardens need good drainage."],
+			chunkDelayMs: 10,
+			finishReason: "stop",
+		});
+	} finally {
+		releaseStop();
+	}
+
+	await expect(page.getByRole("button", SEND)).toBeEnabled({ timeout: 20_000 });
+	await composer.press("Enter");
+	await expect(page.locator('[data-message-role="assistant"]').last()).toContainText(
+		"Rooftop gardens need good drainage.",
+		{ timeout: 30_000 }
+	);
+	await page.reload();
+	await expect(page.getByLabel("Conversation messages").getByText(followUp)).toBeVisible();
+	await expect(page.locator('[data-message-role="assistant"]').last()).toContainText(
+		"Rooftop gardens need good drainage."
+	);
+});
+
 test("leaving mid-stream and returning preserves the generation to completion", async ({
 	page,
 	mockOpenAI,
