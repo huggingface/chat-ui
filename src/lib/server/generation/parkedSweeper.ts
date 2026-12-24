@@ -38,6 +38,7 @@ import type { TextGenerationContext } from "$lib/server/textGeneration/types";
 import { createGenerationWriter } from "./writer";
 import { applyUpdateToMessage } from "./applyUpdate";
 import { turnAbandoned, turnEnded, turnRunning, turnUnsaved } from "./turnState";
+import { persistStopOutcome } from "./abandonParkedTurn";
 import { compressUpdatesForStorage, messageForStorage } from "./compressUpdates";
 import { offloadStoredToolImages } from "$lib/server/files/toolImages";
 import { takeQueuedInputs } from "$lib/server/queuedInputs/deliver";
@@ -640,6 +641,14 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 		await writer.finish({
 			status: hasError ? "error" : abortController.signal.aborted ? "interrupted" : "completed",
 		});
+	}
+	// The save and the writer's final snapshot both rewrite the message from
+	// this run's copy, dropping what a stop that abandoned a park it recorded
+	// pushed meanwhile.
+	if (!turnClosed && !hasError) {
+		await persistStopOutcome(conv._id, message.id).catch((err) =>
+			logger.warn({ err }, "[parked] failed to restore a stop's updates after the save")
+		);
 	}
 	if (turnClosed && isMlAssistantConversation(conv)) {
 		const { kickQueuedTurn } = await import("$lib/server/queuedInputs/drain");

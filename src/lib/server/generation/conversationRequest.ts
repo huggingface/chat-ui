@@ -48,6 +48,7 @@ import { AbortRegistry } from "$lib/server/abortRegistry";
 import { createGenerationWriter, type GenerationWriter } from "$lib/server/generation/writer";
 import { isDocumentTooLarge, TOO_LARGE_ERROR } from "$lib/server/generation/documentTooLarge";
 import { turnEnded, turnRunning } from "$lib/server/generation/turnState";
+import { persistStopOutcome } from "$lib/server/generation/abandonParkedTurn";
 import { clampStoppedContent } from "$lib/server/stopTruncation";
 import { MetricsServer } from "$lib/server/metrics";
 import { randomUUID } from "$lib/utils/randomUuid";
@@ -948,6 +949,14 @@ export async function generateConversationResponse({
 			} finally {
 				clearInterval(abortMarkerWatcher);
 				abortRegistry.unregister(conversationKey, ctrl);
+			}
+			// The save and the writer's final snapshot both rewrite the message from
+			// this run's copy, dropping what a stop that abandoned this turn's park
+			// pushed meanwhile.
+			if (!endedUpdate && !saveError) {
+				await persistStopOutcome(convId, messageToWriteTo.id).catch((err) =>
+					logger.warn({ err }, "Failed to restore a stop's updates after the save")
+				);
 			}
 			if (saveError && !isDocumentTooLarge(saveError)) throw saveError;
 			if (endedUpdate && isMlAssistantConversation(conv)) {

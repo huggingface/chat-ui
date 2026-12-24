@@ -52,6 +52,7 @@ import {
 	turnEnded,
 	turnRunning,
 } from "./turnState";
+import { persistStopOutcome } from "./abandonParkedTurn";
 import { compressUpdatesForStorage, messageForStorage } from "./compressUpdates";
 import { restoreRunningShape } from "$lib/utils/messageShape";
 
@@ -492,6 +493,14 @@ export async function resumeAnsweredAsk({
 			await writer.finish({
 				status: failure !== undefined ? "error" : aborted ? "interrupted" : "completed",
 			});
+			// The save and the writer's final snapshot both rewrite the message from
+			// this run's copy, dropping what a stop that abandoned a park this run
+			// recorded pushed meanwhile.
+			if (!turnClosed) {
+				await persistStopOutcome(conversationId, message.id).catch((err) =>
+					logger.warn({ err, elicitationId }, "[ask] failed to restore a stop's updates")
+				);
+			}
 			if (aborted) {
 				await collections.abortedGenerations
 					.deleteOne({ conversationId })

@@ -760,6 +760,44 @@ describe("stopping a parked turn", () => {
 		).not.toBeNull();
 	});
 
+	it("closes every parked turn in the conversation, not just one", async () => {
+		// A web chat can send a new message while an older question waits, so
+		// two turns can be parked at once; one left open reads alive forever.
+		const row = park();
+		await seedParkedTurn(row);
+		await collections.conversations.updateOne({ _id: row.conversationId }, {
+			$push: {
+				messages: {
+					id: "msg-older",
+					from: "assistant",
+					content: "",
+					updates: [],
+					ancestors: ["u1"],
+					children: [],
+				},
+			},
+		} as never);
+		await collections.turnStates.insertOne({
+			_id: new ObjectId(),
+			conversationId: row.conversationId,
+			messageId: "msg-older",
+			producerId: "gen-older",
+			status: "awaiting_input",
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+
+		await abortRunningTurn(row.conversationId);
+
+		for (const messageId of [row.messageId, "msg-older"]) {
+			expect((await collections.turnStates.findOne({ messageId }))?.status).toBe("failed");
+			const conv = await collections.conversations.findOne({ _id: row.conversationId });
+			const message = conv?.messages.find((m) => m.id === messageId);
+			expect(message?.interrupted).toBe(true);
+			expect(message?.updates?.at(-1)).toMatchObject({ type: "turnState", state: "failed" });
+		}
+	});
+
 	it("keeps the stop marker for a fresh run that has not recorded its turn state yet", async () => {
 		const row = park();
 		await seedParkedTurn(row);
@@ -812,6 +850,56 @@ describe("stopping a resumed turn", () => {
 
 		expect(sawAbort()).toBe(true);
 		expect((await collections.parkedCalls.findOne({ _id: row._id }))?.status).toBe("resumed");
+	});
+
+	it("keeps a stop's updates when it lands after the run parked again but before the save", async () => {
+		// The final save rewrites every message from the run's pre-stop copy; the
+		// abandoned wait must not come back as a live countdown.
+		const row = park();
+		await seedParkedTurn(row);
+		generation.run = async function* (ctx) {
+			yield await turnWaiting(
+				{
+					conversationId: row.conversationId,
+					messageId: row.messageId,
+					producerId: ctx.generationId ?? "",
+				},
+				{ until: new Date(Date.now() + 60_000), reason: "again" }
+			);
+			await collections.parkedCalls.insertOne(
+				park({
+					conversationId: row.conversationId,
+					toolUuid: "uuid-again",
+					resumeAt: new Date(Date.now() + 60_000),
+				})
+			);
+			await abortRunningTurn(row.conversationId);
+		};
+
+		await resumeParkedCall(row);
+
+		expect((await collections.turnStates.findOne({ messageId: row.messageId }))?.status).toBe(
+			"failed"
+		);
+		const message = await storedAssistant(row);
+		const states = (message?.updates ?? []).filter((u) => u.type === MessageUpdateType.TurnState);
+		expect(states.at(-1)).toMatchObject({ state: "failed", error: "Stopped by the user" });
+		expect(message?.interrupted).toBe(true);
+	});
+
+	it("releases the stop wiring when the resume fails before its run starts", async () => {
+		const row = park();
+		await seedParkedTurn(row);
+		const registry = AbortRegistry.getInstance();
+		const register = vi.spyOn(registry, "register");
+		const unregister = vi.spyOn(registry, "unregister");
+		failConversationWrite("messages.$.generationId", new Error("transient write failure"));
+
+		await expect(resumeParkedCall(row)).rejects.toThrow("transient write failure");
+
+		const controller = register.mock.calls[0]?.[1];
+		expect(controller).toBeDefined();
+		expect(unregister).toHaveBeenCalledWith(row.conversationId.toString(), controller);
 	});
 
 	it("stores a run stopped before its final answer as interrupted", async () => {
