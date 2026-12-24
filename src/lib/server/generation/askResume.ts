@@ -50,6 +50,7 @@ import {
 	turnAnsweredWithoutRun,
 	turnAwaitingInput,
 	turnEnded,
+	turnResumeClaimed,
 	turnRunning,
 } from "./turnState";
 import { persistStopOutcome } from "./abandonParkedTurn";
@@ -290,6 +291,19 @@ export async function resumeAnsweredAsk({
 	}
 
 	const generationId = randomUUID();
+	// A stop after the answer claimed this prompt closed the turn but could not
+	// reach a run that has not started; the answer still goes on record.
+	const resumable = await turnResumeClaimed({
+		conversationId: conv._id,
+		messageId: message.id,
+		producerId: generationId,
+		...(conv.userId ? { userId: conv.userId } : {}),
+		...(locals.sessionId ? { sessionId: locals.sessionId } : {}),
+	});
+	if (!resumable) {
+		await storeAnswerOnly(conv, message, row);
+		return { outcome: "answered" };
+	}
 	restoreRunningShape(message);
 	const initialContent = message.content;
 	const promptedAt = new Date();

@@ -37,7 +37,7 @@ import type { ParkedCall } from "$lib/types/ParkedCall";
 import type { TextGenerationContext } from "$lib/server/textGeneration/types";
 import { createGenerationWriter } from "./writer";
 import { applyUpdateToMessage } from "./applyUpdate";
-import { turnAbandoned, turnEnded, turnRunning, turnUnsaved } from "./turnState";
+import { turnAbandoned, turnEnded, turnResumeClaimed, turnRunning, turnUnsaved } from "./turnState";
 import { persistStopOutcome } from "./abandonParkedTurn";
 import { compressUpdatesForStorage, messageForStorage } from "./compressUpdates";
 import { offloadStoredToolImages } from "$lib/server/files/toolImages";
@@ -373,6 +373,23 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 		stopWatching();
 		AbortRegistry.getInstance().unregister(conv._id.toString(), abortController);
 	};
+
+	// After registering, so a stop from here on reaches this run: one before it
+	// closed the turn but left this claimed row behind.
+	const resumable = await turnResumeClaimed({
+		conversationId: conv._id,
+		messageId: message.id,
+		producerId: generationId,
+		...(park.userId ? { userId: park.userId } : {}),
+		...(locals.sessionId ? { sessionId: locals.sessionId } : {}),
+	}).catch((err) => {
+		releaseStop();
+		throw err;
+	});
+	if (!resumable) {
+		releaseStop();
+		return abandon(park, "the turn was stopped before it resumed");
+	}
 
 	let writer: Awaited<ReturnType<typeof createGenerationWriter>>;
 	try {

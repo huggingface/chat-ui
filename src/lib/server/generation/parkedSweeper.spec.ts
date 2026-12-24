@@ -906,6 +906,30 @@ describe("stopping a resumed turn", () => {
 		expect(message?.interrupted).toBe(true);
 	});
 
+	it("does not run a turn stopped after the sweep claimed it but before it started", async () => {
+		// The stop only abandons `waiting` rows, so a claimed (`resuming`) row
+		// survives it; the resume must not flip the failed turn back to running.
+		const row = park();
+		await seedParkedTurn(row);
+		const claimed = await collections.parkedCalls.findOneAndUpdate(
+			{ _id: row._id },
+			{ $set: { status: "resuming", takenAt: new Date() }, $inc: { attempts: 1 } },
+			{ returnDocument: "after" }
+		);
+		if (!claimed) throw new Error("claim failed");
+
+		await abortRunningTurn(row.conversationId);
+		await resumeParkedCall(claimed);
+
+		expect(generation.runs).toHaveLength(0);
+		expect((await collections.turnStates.findOne({ messageId: row.messageId }))?.status).toBe(
+			"failed"
+		);
+		expect((await collections.parkedCalls.findOne({ _id: row._id }))?.status).toBe("abandoned");
+		const message = await storedAssistant(row);
+		expect(message?.updates?.at(-1)).toMatchObject({ type: "turnState", state: "failed" });
+	});
+
 	it("releases the stop wiring when the resume fails before its run starts", async () => {
 		const row = park();
 		await seedParkedTurn(row);

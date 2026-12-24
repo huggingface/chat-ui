@@ -67,6 +67,42 @@ export async function turnRunning(key: TurnKey): Promise<MessageTurnStateUpdate>
 	return buildUpdate("running");
 }
 
+/**
+ * A resume taking a parked turn back. Unlike turnRunning, refuses a turn that
+ * failed after the resume claimed its park — a Stop only abandons `waiting`
+ * rows, so it leaves a claimed one behind, and an unconditional write would
+ * flip the stopped turn back to running. Any other state is taken, as before:
+ * a re-claim after a resume's pod died finds `running` or `done`. Returns false
+ * when the turn is no longer resumable.
+ */
+export async function turnResumeClaimed(key: TurnKey): Promise<boolean> {
+	const now = new Date();
+	const result = await collections.turnStates.updateOne(
+		{
+			conversationId: key.conversationId,
+			messageId: key.messageId,
+			status: { $ne: "failed" satisfies TurnStatus },
+		},
+		{
+			$set: {
+				status: "running" satisfies TurnStatus,
+				producerId: key.producerId,
+				...(key.userId ? { userId: key.userId } : {}),
+				...(key.sessionId ? { sessionId: key.sessionId } : {}),
+				updatedAt: now,
+			},
+			$unset: { waitUntil: "", waitReason: "", endedAt: "", error: "" },
+		}
+	);
+	if (result.matchedCount > 0) return true;
+	// a park recorded before turn states existed has none; the resume creates it
+	const closed = await collections.turnStates.countDocuments(
+		{ conversationId: key.conversationId, messageId: key.messageId },
+		{ limit: 1 }
+	);
+	return closed === 0;
+}
+
 /** The turn parked on the wait tool until an absolute deadline. */
 export async function turnWaiting(
 	key: TurnKey,
