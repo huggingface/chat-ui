@@ -1,6 +1,7 @@
 import { browser } from "$app/environment";
 import { base } from "$app/paths";
 import type { ReasoningEffort, StreamingMode } from "$lib/types/Settings";
+import { applySettingsPatch, diffSettings, snapshotSettings } from "$lib/utils/settingsPatch";
 import { getContext, setContext } from "svelte";
 import { type Writable, writable, get } from "svelte/store";
 
@@ -47,6 +48,56 @@ export function createSettingsStore(initialValue: Omit<SettingsStore, "recentlyS
 	let timeoutId: NodeJS.Timeout;
 	let showSavedOnNextSync = false;
 
+	/**
+	 * Last settings this tab knows to be stored: the loaded settings plus every
+	 * change this tab has saved since. Saves send only the difference from it,
+	 * so a tab never writes back stale copies of settings changed elsewhere.
+	 */
+	let baseline = snapshotSettings(initialValue);
+	/** Serializes saves so each diff is computed after the previous save settled. */
+	let saveQueue: Promise<unknown> = Promise.resolve();
+
+	function enqueueSave(): Promise<boolean> {
+		const run = saveQueue.then(() => saveChanges());
+		saveQueue = run.catch(() => undefined);
+		return run;
+	}
+
+	async function saveChanges(): Promise<boolean> {
+		const patch = diffSettings(baseline, get(baseStore));
+		if (Object.keys(patch).length === 0) return true;
+		try {
+			const response = await fetch(`${base}/settings`, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({ ...patch, partial: true }),
+			});
+			if (!response.ok) return false;
+		} catch {
+			return false;
+		}
+		baseline = applySettingsPatch(baseline, patch);
+		return true;
+	}
+
+	function showSaved() {
+		if (!showSavedOnNextSync) return;
+		showSavedOnNextSync = false;
+		// set savedRecently to true for 3s
+		baseStore.update((s) => ({
+			...s,
+			recentlySaved: true,
+		}));
+		setTimeout(() => {
+			baseStore.update((s) => ({
+				...s,
+				recentlySaved: false,
+			}));
+		}, 3000);
+	}
+
 	async function setSettings(settings: Partial<SettingsStore>) {
 		baseStore.update((s) => ({
 			...s,
@@ -57,29 +108,9 @@ export function createSettingsStore(initialValue: Omit<SettingsStore, "recentlyS
 			showSavedOnNextSync = true; // User edit, should show "Saved"
 			clearTimeout(timeoutId);
 			timeoutId = setTimeout(async () => {
-				await fetch(`${base}/settings`, {
-					method: "POST",
-					headers: {
-						"Content-Type": "application/json",
-					},
-					body: JSON.stringify(get(baseStore)),
-				});
-
-				if (showSavedOnNextSync) {
-					// set savedRecently to true for 3s
-					baseStore.update((s) => ({
-						...s,
-						recentlySaved: true,
-					}));
-					setTimeout(() => {
-						baseStore.update((s) => ({
-							...s,
-							recentlySaved: false,
-						}));
-					}, 3000);
-				}
-
-				showSavedOnNextSync = false;
+				const saved = await enqueueSave();
+				if (saved) showSaved();
+				else showSavedOnNextSync = false;
 			}, 300);
 			// debounce server calls by 300ms
 		}
@@ -113,28 +144,9 @@ export function createSettingsStore(initialValue: Omit<SettingsStore, "recentlyS
 		if (browser) {
 			clearTimeout(timeoutId);
 			timeoutId = setTimeout(async () => {
-				await fetch(`${base}/settings`, {
-					method: "POST",
-					headers: {
-						"Content-Type": "application/json",
-					},
-					body: JSON.stringify(get(baseStore)),
-				});
-
-				if (showSavedOnNextSync) {
-					baseStore.update((s) => ({
-						...s,
-						recentlySaved: true,
-					}));
-					setTimeout(() => {
-						baseStore.update((s) => ({
-							...s,
-							recentlySaved: false,
-						}));
-					}, 3000);
-				}
-
-				showSavedOnNextSync = false;
+				const saved = await enqueueSave();
+				if (saved) showSaved();
+				else showSavedOnNextSync = false;
 			}, 300);
 		}
 	}
@@ -145,21 +157,7 @@ export function createSettingsStore(initialValue: Omit<SettingsStore, "recentlyS
 		}));
 
 		if (!browser) return true;
-		try {
-			const response = await fetch(`${base}/settings`, {
-				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-				},
-				body: JSON.stringify({
-					...get(baseStore),
-					...settings,
-				}),
-			});
-			return response.ok;
-		} catch {
-			return false;
-		}
+		return enqueueSave();
 	}
 
 	const newStore = {
