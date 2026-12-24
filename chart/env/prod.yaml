@@ -122,6 +122,9 @@ envVars:
   MODELS: >
     [
       { "id": "omni", "supportsArtifacts": true },
+      { "id": "zai-org/GLM-5.4", "description": "Flagship 754B Loop Transformer for generalized coding with 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
+      { "id": "tencent/Hy4.1-flash", "description": "Updated 220B vision MoE with stronger knowledge work, frontend, and computer use.", "supportsReasoning": true, "supportsArtifacts": true },
+      { "id": "Motif-Technologies/Motif-3", "description": "314B MoE with 13B active for agentic tool use, Korean and English.", "supportsArtifacts": true },
       { "id": "PrimeIntellect/INTELLECT-4", "description": "284B MoE post-trained from DeepSeek V4 Flash for long-horizon agentic work.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "meta-models/Muse-Glimmer-1.5-30B", "description": "Dense 30B vision-language model for agentic coding with 1M context.", "supportsReasoning": true },
       { "id": "mistralai/NemoChonk-Flash-422B-A24B-Preview", "description": "Mistral 5 Flash preview, multimodal 422B MoE for agentic coding, 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
@@ -143,7 +146,6 @@ envVars:
       { "id": "Gryphe/MythoMax-L2-13b", "description": "Llama 2 13B merge for creative writing and roleplay storytelling." },
       { "id": "LiquidAI/LFM2.5-24B-A2B", "description": "Liquid 24B MoE with 2B active, always reasoning, built for tool agents." },
       { "id": "LiquidAI/LFM3-1.7B", "description": "Compact 1.7B reasoning model with 256K context for agents and tools." },
-      { "id": "NousResearch/Hermes-4-405B", "description": "Hybrid-reasoning Llama 3.1 405B fine-tune for math, code, and steerable chat.", "supportsArtifacts": true },
       { "id": "Qwen/Qwen2.5-VL-72B-Instruct", "description": "72B vision-language Qwen for document parsing, charts, video, and visual agents.", "supportsArtifacts": true },
       { "id": "Qwen/Qwen3-30B-A3B-Instruct-2507", "description": "Non-thinking 30B MoE with 3B active params and 256K context." },
       { "id": "Qwen/Qwen3-Coder-30B-A3B-Instruct", "description": "Compact 30B MoE coder with 3B active params for agentic coding." },
@@ -159,7 +161,6 @@ envVars:
       { "id": "meta-llama/Llama-3.2-3B-Instruct", "description": "Lightweight 3B Llama for on-device chat, summarization, and rewriting." },
       { "id": "meta-llama/Llama-4-Maverick-17B-128E-Instruct", "description": "Native multimodal 400B MoE with 17B active and 128 experts.", "supportsArtifacts": true },
       { "id": "mistralai/Mistral-Large-4-1T-A52B", "description": "Multimodal 1T MoE with 52B active, 1M context, and adjustable reasoning.", "supportsReasoning": true, "supportsArtifacts": true },
-      { "id": "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", "description": "BF16 hybrid Mamba-Transformer 30B MoE with 3B active for efficient agents.", "supportsReasoning": true },
       { "id": "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8", "description": "FP8 Nemotron 3 Super 120B MoE with 12B active for multi-agent workloads.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16", "description": "BF16 30B MoE with 3B active for high-throughput agentic workloads.", "supportsReasoning": true },
       { "id": "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16", "description": "BF16 vision-language Nemotron 120B MoE with 12B active for documents and GUIs.", "supportsReasoning": true, "supportsArtifacts": true },
@@ -182,7 +183,6 @@ envVars:
       { "id": "Qwen/Qwen3.8-2.4T-A95B", "description": "Flagship 2.4T MoE with 95B active params, always-on thinking, and 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "meta-models/Muse-Glimmer-30B", "description": "Vision-language 30B agent for local tool use, coding, and screenshot understanding.", "supportsReasoning": true },
       { "id": "deepseek-ai/DeepSeek-V4-Flash-0731", "description": "Updated V4-Flash with adjustable thinking, stronger coding, and agentic tool use.", "defaultProvider": "novita", "parameters": { "max_tokens": 49152 }, "providerMaxTokens": { "scaleway": 32768 }, "supportsReasoning": true, "supportsArtifacts": true },
-      { "id": "thinkingmachines/Inkling-Small", "description": "Compact multimodal 276B MoE with 12B active params and adjustable reasoning effort.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "Qwen/Qwen3-30B-A3B", "description": "Efficient hybrid 30B MoE with 3B active params and switchable thinking mode." },
       { "id": "moonshotai/Kimi-K3.1-Pro", "description": "2.8T MoE post-trained from Kimi K3 for agentic work, with native vision and 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "moonshotai/Kimi-K3", "description": "2.8T MoE with native vision, 1M context, and always-on thinking.", "supportsReasoning": true, "supportsArtifacts": true },
