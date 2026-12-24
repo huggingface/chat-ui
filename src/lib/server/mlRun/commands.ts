@@ -186,6 +186,7 @@ export async function stopRun(opts: {
 		params: { id: conversationId.toHexString() },
 		locals: opts.locals,
 		request: new Request("http://run.internal/stop", { method: "POST" }),
+		reason,
 	});
 	// stopConversation already abandons parked rows and questions; this pass
 	// catches anything parked in between, under this stop's own reason.

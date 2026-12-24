@@ -9,7 +9,7 @@ import {
 	wakeParkedCallEarly,
 } from "./parkedSweeper";
 import { turnWaiting } from "./turnState";
-import { abortRunningTurn } from "./stopConversation";
+import { abortRunningTurn, stopConversation } from "./stopConversation";
 import { AbortRegistry } from "$lib/server/abortRegistry";
 import { submitElicitationAnswer } from "$lib/server/mcp/elicitation";
 import type { ParkedCall } from "$lib/types/ParkedCall";
@@ -758,6 +758,25 @@ describe("stopping a parked turn", () => {
 		expect(
 			await collections.abortedGenerations.findOne({ conversationId: row.conversationId })
 		).not.toBeNull();
+	});
+
+	it("records the caller's reason, so a Slack or automation stop says where it came from", async () => {
+		const row = park();
+		await seedParkedTurn(row);
+
+		await stopConversation({
+			params: { id: row.conversationId.toHexString() },
+			locals: { sessionId: "s" } as App.Locals,
+			request: new Request("http://run.internal/stop", { method: "POST" }),
+			reason: "Stopped from Slack",
+		});
+
+		expect((await collections.parkedCalls.findOne({ _id: row._id }))?.abandonedReason).toBe(
+			"Stopped from Slack"
+		);
+		expect((await collections.turnStates.findOne({ messageId: row.messageId }))?.error).toBe(
+			"Stopped from Slack"
+		);
 	});
 
 	it("closes every parked turn in the conversation, not just one", async () => {

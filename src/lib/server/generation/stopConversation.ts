@@ -19,10 +19,13 @@ export async function stopConversation({
 	params,
 	locals,
 	request,
+	reason,
 }: {
 	params: { id: string };
 	locals: App.Locals;
 	request: Request;
+	/** recorded on what the stop abandons; defaults to a stop from the chat */
+	reason?: string;
 }) {
 	if (!locals.user && !locals.sessionId) {
 		error(401, "Unauthorized");
@@ -51,7 +54,7 @@ export async function stopConversation({
 
 	// cancelled before the abort since an ending turn starts whatever is still queued
 	const cancelledQueuedInputs = await cancelAllQueuedInputs(conversationId);
-	await abortRunningTurn(conversationId, stopPoint);
+	await abortRunningTurn(conversationId, stopPoint, reason);
 
 	return Response.json({ cancelledQueuedInputs });
 }
