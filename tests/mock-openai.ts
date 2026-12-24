@@ -40,7 +40,8 @@ export interface ScenarioScript {
 	/** Content tokens. */
 	content?: string[];
 	/** finish_reason on the final chunk. */
-	finishReason?: "stop" | "length" | "tool_calls";
+	finishReason?: "stop" | "length" | "tool_calls" | null;
+	omitDone?: boolean;
 	/** Body for non-streaming requests (title generation, tool-call id recovery). */
 	nonStreamContent?: string;
 }
@@ -373,8 +374,8 @@ export async function startMockOpenAI(port: number = MOCK_OPENAI_PORT): Promise<
 			}
 
 			if (aborted) return;
-			send(chunk(model, {}, script.finishReason ?? "stop"));
-			res.write("data: [DONE]\n\n");
+			if (script.finishReason !== null) send(chunk(model, {}, script.finishReason ?? "stop"));
+			if (!script.omitDone) res.write("data: [DONE]\n\n");
 			res.end();
 			return;
 		}
