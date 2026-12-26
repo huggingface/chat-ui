@@ -246,6 +246,20 @@ export function messageBlocks(
 			let addedText = "";
 			if (finalText.startsWith(currentText)) {
 				addedText = finalText.slice(currentText.length);
+			} else if (
+				update.interrupted &&
+				finalText &&
+				message.content === finalText &&
+				currentText.startsWith(finalText)
+			) {
+				// Stop can shorten message.content after a reattached tab received more tokens.
+				// Trim the rendered text to the same prefix without moving any cards.
+				let remaining = finalText.length;
+				for (const block of res) {
+					if (block.type !== "text") continue;
+					block.content = block.content.slice(0, remaining);
+					remaining -= block.content.length;
+				}
 			} else if (!currentText.endsWith(finalText)) {
 				const needsGap = !/\n\n$/.test(currentText) && !/^\n/.test(finalText);
 				addedText = (needsGap ? "\n\n" : "") + finalText;
