@@ -104,7 +104,7 @@ export async function readSandboxPage(
 				String(SANDBOX_PAGE_BYTES),
 			],
 		},
-		{ signal, clientKind: "intern" }
+		{ signal, clientKind: "intern", retryOnDisconnect: true }
 	);
 	if (response.isError) return { error: `hf_sandbox_fs cat refused: ${errorText(response.text)}` };
 	const page = pageOf(response.structured) ?? pageOfText(response.text);
@@ -134,7 +134,7 @@ export async function readHubPage(
 				},
 			],
 		},
-		{ signal, clientKind: "intern" }
+		{ signal, clientKind: "intern", retryOnDisconnect: true }
 	);
 	if (response.isError) return { error: `hf_fs cat refused: ${errorText(response.text)}` };
 	// one operation in, one item out, a failed item carries the server reason

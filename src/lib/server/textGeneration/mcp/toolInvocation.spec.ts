@@ -30,6 +30,7 @@ vi.mock("../../logger", () => ({
 
 const { executeToolCalls, isValidJsonObject, withRewrittenArguments } =
 	await import("./toolInvocation");
+const { getClient } = await import("$lib/server/mcp/clientPool");
 const { createVirtualFileExpander } = await import("$lib/server/mlFiles/expand");
 const { writeMlFileVersion } = await import("$lib/server/mlFiles/store");
 
@@ -53,12 +54,14 @@ async function drain(
 		headless?: boolean;
 	},
 	builtinTools?: BuiltinTool[],
-	guard?: import("./toolGuard").ToolCallGuard
+	guard?: import("./toolGuard").ToolCallGuard,
+	mapping: Parameters<typeof executeToolCalls>[0]["mapping"] = MAPPING,
+	clientKind?: Parameters<typeof executeToolCalls>[0]["clientKind"]
 ) {
 	const events = [];
 	for await (const event of executeToolCalls({
 		calls,
-		mapping: MAPPING,
+		mapping,
 		servers: SERVERS,
 		parseArgs: parseToolArguments,
 		toPrimitive,
@@ -66,6 +69,7 @@ async function drain(
 		...(elicitation ? { elicitation } : {}),
 		...(builtinTools ? { builtinTools } : {}),
 		...(guard ? { guard } : {}),
+		...(clientKind ? { clientKind } : {}),
 	})) {
 		events.push(event);
 	}
@@ -165,6 +169,22 @@ describe("executeToolCalls", () => {
 			tool_call_id: "call_1",
 			content: "Error: connection refused",
 		});
+	});
+
+	it.each([
+		[undefined, false],
+		[{ readOnlyHint: true }, true],
+		[{ idempotentHint: true }, true],
+	])("with annotations %o sets retryOnDisconnect to %s", async (annotations, expected) => {
+		const mapping = { do_thing: { ...MAPPING.do_thing, annotations } };
+		await drain([CALL], undefined, undefined, undefined, mapping);
+		expect(mcpMock.callMcpTool.mock.calls[0]?.[3]).toMatchObject({ retryOnDisconnect: expected });
+	});
+
+	it("preloads the client kind the call is made with", async () => {
+		await drain([CALL], undefined, undefined, undefined, MAPPING, "intern");
+		expect(getClient).toHaveBeenLastCalledWith(SERVERS[0], undefined, undefined, "intern");
+		expect(mcpMock.callMcpTool.mock.calls[0]?.[3]).toMatchObject({ clientKind: "intern" });
 	});
 });
 

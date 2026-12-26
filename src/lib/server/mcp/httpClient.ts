@@ -146,6 +146,7 @@ export async function callMcpTool(
 		elicitation,
 		resume,
 		clientKind = "session",
+		retryOnDisconnect = false,
 	}: {
 		timeoutMs?: number;
 		signal?: AbortSignal;
@@ -155,6 +156,8 @@ export async function callMcpTool(
 		elicitation?: { sink: ElicitationSink; toolUuid: string };
 		/** Identity this connection introduces itself with at initialize. */
 		clientKind?: McpClientKind;
+		/** Set only if running the tool twice is harmless: a lost connection hides whether it ran. */
+		retryOnDisconnect?: boolean;
 		/** Answers to a previous `input_required`, replayed verbatim to continue that call. */
 		resume?: { inputResponses: InputResponses; requestState?: string };
 	} = {}
@@ -244,8 +247,12 @@ export async function callMcpTool(
 				}
 
 				// Evict stale client and close it
-				const stale = evictFromPool(server, isolation);
+				const stale = evictFromPool(server, isolation, clientKind);
 				stale?.close?.().catch(() => {});
+
+				// A closed connection does not say whether the tool ran; a 4xx means it did not.
+				const refused = err instanceof SdkHttpError && (err.status ?? 500) < 500;
+				if (!retryOnDisconnect && !refused) throw err;
 
 				// Brief backoff before later retries (the server may be mid-restart)
 				if (attempt > 0) {

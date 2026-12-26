@@ -190,8 +190,12 @@ export async function drainPool() {
  * Take a client out of circulation. Returns it only when nothing else is using it, so the
  * caller cannot close a connection another conversation is still talking over.
  */
-export function evictFromPool(server: McpServerConfig, isolation?: string): Client | undefined {
-	const key = keyOf(server, isolation);
+export function evictFromPool(
+	server: McpServerConfig,
+	isolation?: string,
+	kind: McpClientKind = "session"
+): Client | undefined {
+	const key = keyOf(server, isolation, kind);
 	const entry = pool.get(key);
 	if (!entry) return undefined;
 	pool.delete(key);

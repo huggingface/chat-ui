@@ -310,7 +310,7 @@ export async function* executeToolCalls({
 			const cfg = serverLookup.get(name);
 			if (!cfg) return;
 			try {
-				const client = await getClient(cfg, abortSignal);
+				const client = await getClient(cfg, abortSignal, undefined, clientKind);
 				clientMap.set(name, client);
 			} catch (e) {
 				logger.warn({ server: name, err: String(e) }, "[mcp] failed to connect client");
@@ -587,6 +587,9 @@ export async function* executeToolCalls({
 					signal: abortSignal,
 					timeoutMs: effectiveTimeoutMs,
 					...(clientKind ? { clientKind } : {}),
+					retryOnDisconnect:
+						mappingEntry.annotations?.readOnlyHint === true ||
+						mappingEntry.annotations?.idempotentHint === true,
 					...(elicitationSink && !elicitation?.headless
 						? { elicitation: { sink: elicitationSink, toolUuid: p.uuid } }
 						: {}),
