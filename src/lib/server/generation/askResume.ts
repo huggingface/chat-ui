@@ -52,7 +52,8 @@ import {
 	turnEnded,
 	turnRunning,
 } from "./turnState";
-import { compressUpdatesForStorage, messageForStorage } from "./compressUpdates";
+import { compressUpdatesForStorage } from "./compressUpdates";
+import { generationMessageUpdate } from "./generationMessageUpdate";
 import { restoreRunningShape } from "$lib/utils/messageShape";
 
 const SWEEP_BATCH = 5;
@@ -343,40 +344,12 @@ export async function resumeAnsweredAsk({
 		writer.push(event);
 	};
 
-	// This message only, never the whole array: the route saves all messages from the
-	// snapshot it loaded, and doing the same here would overwrite a turn another producer
-	// wrote meanwhile.
 	const persist = async () => {
 		message.materializedSeq = writer.currentSeq();
-		const stored = messageForStorage(message);
-		// written field by field, restoreRunningShape can drop both from a message stored converted
-		const unset: Record<string, ""> = {};
-		if (stored.reasoning === undefined) unset["messages.$.reasoning"] = "";
-		if (stored.contentShape === undefined) unset["messages.$.contentShape"] = "";
+		const update = generationMessageUpdate(message);
 		await collections.conversations.updateOne(
 			{ _id: conv._id, "messages.id": message.id },
-			{
-				$set: {
-					"messages.$.content": stored.content,
-					"messages.$.updates": stored.updates,
-					"messages.$.materializedSeq": message.materializedSeq,
-					"messages.$.updatedAt": new Date(),
-					...(stored.reasoning !== undefined ? { "messages.$.reasoning": stored.reasoning } : {}),
-					...(stored.contentShape !== undefined
-						? { "messages.$.contentShape": stored.contentShape }
-						: {}),
-					...(message.files !== undefined ? { "messages.$.files": message.files } : {}),
-					...(message.routerMetadata !== undefined
-						? { "messages.$.routerMetadata": message.routerMetadata }
-						: {}),
-					...(message.interrupted !== undefined
-						? { "messages.$.interrupted": message.interrupted }
-						: {}),
-					title: conv.title,
-					updatedAt: new Date(),
-				},
-				...(Object.keys(unset).length > 0 ? { $unset: unset } : {}),
-			}
+			{ ...update, $set: { ...update.$set, title: conv.title } }
 		);
 	};
 
