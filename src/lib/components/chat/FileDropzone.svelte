@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { MAX_CHAT_ATTACHMENT_BYTES } from "$lib/constants/attachments";
 	import { requireAuthUser } from "$lib/utils/auth";
 	import { mimeMatchesAllowlist } from "$lib/utils/mimeMatch";
 	import CarbonImage from "~icons/carbon/image";
@@ -43,7 +44,7 @@
 						}
 
 						// if file is bigger than 10MB abort
-						if (file.size > 10 * 1024 * 1024) {
+						if (file.size > MAX_CHAT_ATTACHMENT_BYTES) {
 							setErrorMsg("Some file is too big. (10MB max)");
 							files = [];
 							return;

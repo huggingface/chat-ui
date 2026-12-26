@@ -12,6 +12,8 @@
 	import CarbonChevronRight from "~icons/carbon/chevron-right";
 	import CarbonClose from "~icons/carbon/close";
 	import UrlFetchModal from "./UrlFetchModal.svelte";
+	import { MAX_CHAT_ATTACHMENT_BYTES } from "$lib/constants/attachments";
+	import { error } from "$lib/stores/errors";
 	import { TEXT_MIME_ALLOWLIST, IMAGE_MIME_ALLOWLIST_DEFAULT } from "$lib/constants/mime";
 	import MCPServerManager from "$lib/components/mcp/MCPServerManager.svelte";
 	import IconMCP from "$lib/components/icons/IconMCP.svelte";
@@ -92,6 +94,11 @@
 		const target = e.target as HTMLInputElement;
 		const selected = Array.from(target.files ?? []);
 		if (selected.length === 0) return;
+		if (selected.some((file) => file.size > MAX_CHAT_ATTACHMENT_BYTES)) {
+			target.value = "";
+			error.set("Some file is too big. (10MB max)");
+			return;
+		}
 		files = [...files, ...selected];
 		await tick();
 		void focusTextarea();
