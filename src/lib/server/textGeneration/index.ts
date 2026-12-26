@@ -1,3 +1,4 @@
+import { IncompleteChatStreamError } from "../endpoints/openai/chatStream";
 import { preprocessMessages } from "../endpoints/preprocessMessages";
 
 import { generateTitleForConversation } from "./title";
@@ -197,6 +198,9 @@ async function* textGenerationWithoutTitle(
 					err.message.includes("Request was aborted")));
 		if (isAbort) {
 			// nothing to recover; the partial message is already what the user saw
+		} else if (err instanceof IncompleteChatStreamError) {
+			// A plain reply may already be visible. Retrying would append another answer.
+			throw err;
 		} else if (mcpProducedOutput || err instanceof AttachmentOverflowError) {
 			// falling back would discard the tool work, or resend the attachments just refused
 			throw err;

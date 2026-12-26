@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readChatStream } from "./chatStream";
 import { openAICompletionToTextGenerationStream } from "./openAICompletionToTextGenerationStream";
 import {
 	openAIChatToTextGenerationSingle,
@@ -289,9 +290,8 @@ export async function endpointOai(
 
 			// Handle both streaming and non-streaming responses with appropriate processors
 			if (streamingSupported) {
-				const openChatAICompletion = await openai.chat.completions.create(
-					body as ChatCompletionCreateParamsStreaming,
-					{
+				const response = await openai.chat.completions
+					.create(body as ChatCompletionCreateParamsStreaming, {
 						body: { ...body, ...extraBody },
 						headers: {
 							...(providerIsDefault ? { [DEFAULT_PIN_HEADER]: "1" } : {}),
@@ -304,9 +304,12 @@ export async function endpointOai(
 							...inferenceBillingHeaders(locals),
 						},
 						signal: abortSignal,
-					}
+					})
+					.asResponse();
+				return openAIChatToTextGenerationStream(
+					readChatStream(response, abortSignal),
+					servedRouterMetadata
 				);
-				return openAIChatToTextGenerationStream(openChatAICompletion, servedRouterMetadata);
 			} else {
 				const openChatAICompletion = await openai.chat.completions.create(
 					body as ChatCompletionCreateParamsNonStreaming,

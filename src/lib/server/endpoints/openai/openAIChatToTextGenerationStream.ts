@@ -1,13 +1,12 @@
 import type { TextGenerationStreamOutput } from "@huggingface/inference";
 import type OpenAI from "openai";
-import type { Stream } from "openai/streaming";
 import { createThinkTagEscaper, escapeThinkTags } from "$lib/utils/escapeThinkTags";
 
 /**
  * Transform a stream of OpenAI.Chat.ChatCompletion into a stream of TextGenerationStreamOutput
  */
 export async function* openAIChatToTextGenerationStream(
-	completionStream: Stream<OpenAI.Chat.Completions.ChatCompletionChunk>,
+	completionStream: AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk>,
 	getRouterMetadata?: (servedBy?: string) => { route?: string; model?: string; provider?: string }
 ) {
 	let generatedText = "";

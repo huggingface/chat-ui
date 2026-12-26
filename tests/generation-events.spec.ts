@@ -277,3 +277,43 @@ test("the run is marked completed and a second viewer renders it", async ({
 	expect(run?.endedAt).toBeTruthy();
 	expect(state.materializedSeq).toBe(run?.seq);
 });
+
+for (const { ending, finishReason, omitDone } of [
+	{ ending: "neither marker", finishReason: null, omitDone: true },
+	{ ending: "[DONE] only", finishReason: null, omitDone: false },
+	{ ending: "finish_reason only", finishReason: "stop", omitDone: true },
+	{ ending: "both markers", finishReason: "stop", omitDone: false },
+] as const) {
+	test(`chat stream ending with ${ending}`, async ({ api, db, session, mockOpenAI, page }) => {
+		const { conversationId, rootMessageId } = await api.createConversation();
+		const content = "The first observation is ready.";
+		await mockOpenAI.setScenario(conversationId, { content: [content], finishReason, omitDone });
+		const run = await startAttachedGeneration({
+			conversationId,
+			parentId: rootMessageId,
+			secret: session.secret,
+			content: "Give me two observations",
+		});
+		await run.drained;
+
+		const assistant = await readAssistant(db, conversationId);
+		expect(assistant.content).toBe(content);
+		const requests = await mockOpenAI.requests();
+		expect(requests.filter((r) => r.conversationId === conversationId && r.stream)).toHaveLength(1);
+
+		const turn = await db
+			.collection("turnStates")
+			.findOne({ conversationId: new ObjectId(conversationId) });
+		const incomplete = finishReason === null && omitDone;
+		expect(turn?.status).toBe(incomplete ? "failed" : "done");
+		const statuses = assistant.updates?.filter((u) => u.type === "status").map((u) => u.status);
+		expect(statuses).toContain(incomplete ? "error" : "finished");
+		expect(statuses).not.toContain(incomplete ? "finished" : "error");
+
+		if (incomplete) {
+			await page.goto(`/conversation/${conversationId}`);
+			await expect(page.locator('[data-message-role="assistant"]').last()).toContainText(content);
+			await expect(page.getByRole("button", { name: "Retry", exact: true }).last()).toBeVisible();
+		}
+	});
+}
