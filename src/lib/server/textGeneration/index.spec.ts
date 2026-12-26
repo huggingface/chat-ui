@@ -89,6 +89,31 @@ describe("textGeneration MCP fallback", () => {
 		expect(mocks.generate).toHaveBeenCalledTimes(1);
 	});
 
+	it("does not replay a plain stream that failed after its first token", async () => {
+		const error = new Error("stream interrupted");
+		mocks.runMcpFlow.mockImplementation(mcpFlow({ result: "not_applicable" }));
+		mocks.generate.mockImplementationOnce(async function* () {
+			yield STREAM_UPDATE;
+			throw error;
+		});
+
+		await expect(collect(makeContext())).rejects.toBe(error);
+		expect(mocks.generate).toHaveBeenCalledTimes(1);
+	});
+
+	it("still treats an interrupted plain stream as a stop when the user aborts", async () => {
+		const ctx = makeContext();
+		mocks.runMcpFlow.mockImplementation(mcpFlow({ result: "not_applicable" }));
+		mocks.generate.mockImplementation(async function* () {
+			yield STREAM_UPDATE;
+			ctx.abortController.abort();
+			throw new Error("stream interrupted");
+		});
+
+		await expect(collect(ctx)).resolves.toContainEqual(STREAM_UPDATE);
+		expect(mocks.generate).toHaveBeenCalledTimes(1);
+	});
+
 	it("does not fall back once MCP has answered", async () => {
 		mocks.runMcpFlow.mockImplementation(mcpFlow({ updates: [STREAM_UPDATE], result: "completed" }));
 

@@ -147,7 +147,7 @@ async function* textGenerationWithoutTitle(
 		? withTurnContext(processedMessages, turnContext)
 		: processedMessages;
 
-	let mcpProducedOutput = false;
+	let canFallBack = true;
 
 	// Try MCP tool flow first; fall back to default generation if not selected/available
 	try {
@@ -174,16 +174,17 @@ async function* textGenerationWithoutTitle(
 
 		let step = await mcpGen.next();
 		while (!step.done) {
-			if (isVisibleWork(step.value)) mcpProducedOutput = true;
+			if (isVisibleWork(step.value)) canFallBack = false;
 			yield step.value;
 			step = await mcpGen.next();
 		}
 		const mcpResult = step.value;
-		// `!mcpProducedOutput` is not redundant with the result: runMcpFlow catches its own
+		// `canFallBack` is not redundant with the result: runMcpFlow catches its own
 		// errors, so a failure could still surface here as "not_applicable" rather than a
 		// throw, and re-running would discard whatever the user has already been shown.
-		if (mcpResult === "not_applicable" && !mcpProducedOutput) {
-			// fallback to normal text generation
+		if (mcpResult === "not_applicable" && canFallBack) {
+			// The fallback itself must not be retried if its stream fails.
+			canFallBack = false;
 			yield* generate({ ...ctx, messages: fallbackMessages }, preprompt);
 		}
 		// Every other result already emitted a final answer; falling back would replace it.
@@ -197,13 +198,14 @@ async function* textGenerationWithoutTitle(
 					err.message.includes("Request was aborted")));
 		if (isAbort) {
 			// nothing to recover; the partial message is already what the user saw
-		} else if (mcpProducedOutput || err instanceof AttachmentOverflowError) {
-			// falling back would discard the tool work, or resend the attachments just refused
+		} else if (!canFallBack || err instanceof AttachmentOverflowError) {
+			// Do not replay a turn or resend attachments that were just refused.
 			throw err;
 		} else {
 			// Nothing was shown yet, so a clean tool-free retry is a real recovery.
 			yield* generate({ ...ctx, messages: fallbackMessages }, preprompt);
 		}
+	} finally {
+		done.abort();
 	}
-	done.abort();
 }
