@@ -38,6 +38,17 @@ OPENAI_API_KEY=hf_************************
 | Ollama (with OpenAI-compatible bridge)        | `http://127.0.0.1:11434/v1`        | `OPENAI_API_KEY=ollama`                                                 |
 | OpenRouter                                    | `https://openrouter.ai/api/v1`     | `OPENAI_API_KEY=sk-or-v1-...`                                           |
 | Poe                                           | `https://api.poe.com/v1`           | `OPENAI_API_KEY=pk_...`                                                 |
+| Morse                                         | `https://inference.trymorse.ai/v1` | `OPENAI_API_KEY=your-morse-key`                                         |
+
+To give one model a shorter name in the picker, match its `id` from the provider's `/models` response. For example, with Morse, set the following in `.env.local` and replace the key placeholder:
+
+```dotenv
+OPENAI_BASE_URL=https://inference.trymorse.ai/v1
+OPENAI_API_KEY=your-morse-key
+MODELS='[{"id":"deepseek-ai/deepseek-v4.1-flash-uncensored","displayName":"DeepSeek V4.1 Flash (uncensored)"}]'
+```
+
+This changes the display name only. Other models returned by the endpoint remain available.
 
 Check the root [`.env` template](./.env) for the full list of optional variables you can override.
 
