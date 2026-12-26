@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ObjectId } from "mongodb";
 import { collections, ready } from "$lib/server/database";
 import type { MlService, ServiceEvent } from "$lib/types/MlService";
@@ -23,7 +23,9 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
+	vi.restoreAllMocks();
 	await collections.parkedCalls.deleteMany({});
+	await collections.turnStates.deleteMany({ messageId: "msg-1" });
 	await collections.mlServices.deleteMany({ jobId: JOB_ID });
 });
 
@@ -96,6 +98,60 @@ describe("the wait tool", () => {
 		const outcome = await waitBuiltin.execute({ seconds: 60 }, ctx());
 		expect(outcome).toHaveProperty("error");
 		expect(await collections.parkedCalls.countDocuments({})).toBe(0);
+	});
+
+	it("does not park when the turn was already stopped", async () => {
+		// The stop landed before the call: parking now would resurrect the
+		// turn at `resumeAt`, after the user already said stop.
+		const controller = new AbortController();
+		controller.abort();
+
+		const outcome = await waitBuiltin.execute(
+			{ seconds: 60, reason: "training job" },
+			ctx({ abortSignal: controller.signal })
+		);
+
+		expect(outcome).toHaveProperty("error");
+		expect(await collections.parkedCalls.countDocuments({})).toBe(0);
+	});
+
+	it("hands the turn back to its producer when the stop lands while the park is recorded", async () => {
+		// The stop path saw the old `running` state and skipped it; a `waiting`
+		// state landing after it would have no park left to wake it.
+		const controller = new AbortController();
+		const emitted: unknown[] = [];
+		const c = ctx({
+			abortSignal: controller.signal,
+			generationId: "gen-live",
+			elicitationSink: { emit: (u: unknown) => emitted.push(u) } as never,
+		});
+		await collections.turnStates.insertOne({
+			_id: new ObjectId(),
+			conversationId: c.conversationId,
+			messageId: "msg-1",
+			producerId: "gen-live",
+			status: "running",
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+		const updateOne = collections.turnStates.updateOne.bind(collections.turnStates);
+		vi.spyOn(collections.turnStates, "updateOne").mockImplementation(((
+			filter: never,
+			update: never,
+			options: never
+		) => {
+			controller.abort();
+			return updateOne(filter, update, options);
+		}) as never);
+
+		const outcome = await waitBuiltin.execute({ seconds: 60, reason: "training job" }, c);
+
+		expect(outcome).toHaveProperty("error");
+		expect((await collections.parkedCalls.findOne({}))?.status).toBe("abandoned");
+		const state = await collections.turnStates.findOne({ conversationId: c.conversationId });
+		expect(state).toMatchObject({ status: "running", producerId: "gen-live" });
+		expect(state?.waitUntil).toBeUndefined();
+		expect(emitted).toEqual([]);
 	});
 
 	it("stops a wait-loop from replacing the poll-loop", async () => {

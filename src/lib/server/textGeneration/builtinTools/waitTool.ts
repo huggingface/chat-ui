@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { ObjectId } from "mongodb";
 import { collections } from "$lib/server/database";
-import { turnWaiting } from "$lib/server/generation/turnState";
+import { turnParkWithdrawn, turnWaiting } from "$lib/server/generation/turnState";
 import { logger } from "$lib/server/logger";
 import { claimServiceEvents } from "$lib/server/mlRegistry/events";
 import { hasQueuedInputs } from "$lib/server/queuedInputs/store";
@@ -106,6 +106,11 @@ export function createWaitTool({ serviceEvents }: { serviceEvents: boolean }): B
 				// Nothing to resume into; better to say so than to park a turn nothing can wake.
 				return { error: "Waiting is not available in this context. Continue without it." };
 			}
+			if (ctx.abortSignal?.aborted) {
+				// The user already stopped this turn; parking now would resurrect
+				// it at `resumeAt` with nobody left to stop it again.
+				return { error: "The user stopped this turn, so the wait was not started." };
+			}
 
 			// delivery only reaches a parked turn, an end before this call would sit out the whole wait
 			if (serviceEvents) {
@@ -136,9 +141,10 @@ export function createWaitTool({ serviceEvents }: { serviceEvents: boolean }): B
 			}
 
 			const parkedCallId = randomUUID();
+			const parkedRowId = new ObjectId();
 			const now = new Date();
 			await collections.parkedCalls.insertOne({
-				_id: new ObjectId(),
+				_id: parkedRowId,
 				parkedCallId,
 				conversationId: ctx.conversationId,
 				...(ctx.generationId ? { generationId: ctx.generationId } : {}),
@@ -156,23 +162,54 @@ export function createWaitTool({ serviceEvents }: { serviceEvents: boolean }): B
 				updatedAt: now,
 			});
 
-			logger.info(
-				{ parkedCallId, conversationId: ctx.conversationId.toString(), seconds: clamped, reason },
-				"[wait] turn parked"
-			);
+			const abandonRow = () =>
+				collections.parkedCalls.updateOne(
+					{ _id: parkedRowId, status: "waiting" },
+					{
+						$set: {
+							status: "abandoned",
+							abandonedReason: "Stopped by the user",
+							updatedAt: new Date(),
+						},
+					}
+				);
+
+			// A stop that landed between the check above and the insert missed
+			// the abandon pass in the stop path; close this row ourselves
+			// instead of leaving a live park behind a stopped turn.
+			if (ctx.abortSignal?.aborted) {
+				await abandonRow();
+				return { error: "The user stopped this turn, so the wait was not started." };
+			}
 
 			// The park is a lifecycle transition: record it on the turn state and
 			// send it in-band, so every subscriber learns the absolute deadline from
 			// the same channel that carries the rest of the turn.
-			const stateUpdate = await turnWaiting(
-				{
-					conversationId: ctx.conversationId,
-					messageId: ctx.messageId,
-					producerId: ctx.generationId ?? "",
-					...(ctx.userId ? { userId: ctx.userId } : {}),
-					...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
-				},
-				{ until: new Date(now.getTime() + clamped * 1000), reason }
+			const turnKey = {
+				conversationId: ctx.conversationId,
+				messageId: ctx.messageId,
+				producerId: ctx.generationId ?? "",
+				...(ctx.userId ? { userId: ctx.userId } : {}),
+				...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
+			};
+			const stateUpdate = await turnWaiting(turnKey, {
+				until: new Date(now.getTime() + clamped * 1000),
+				reason,
+			});
+
+			// A stop during the write above can see the old `running` state and
+			// skip it, then this write lands `waiting` with no park left to wake
+			// it. This producer is still live, so take the turn back and let its
+			// own end close it.
+			if (ctx.abortSignal?.aborted) {
+				await abandonRow();
+				await turnParkWithdrawn(turnKey);
+				return { error: "The user stopped this turn, so the wait was not started." };
+			}
+
+			logger.info(
+				{ parkedCallId, conversationId: ctx.conversationId.toString(), seconds: clamped, reason },
+				"[wait] turn parked"
 			);
 			ctx.elicitationSink?.emit(stateUpdate);
 

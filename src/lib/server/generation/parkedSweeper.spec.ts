@@ -9,6 +9,8 @@ import {
 	wakeParkedCallEarly,
 } from "./parkedSweeper";
 import { turnWaiting } from "./turnState";
+import { abortRunningTurn, stopConversation } from "./stopConversation";
+import { AbortRegistry } from "$lib/server/abortRegistry";
 import { submitElicitationAnswer } from "$lib/server/mcp/elicitation";
 import type { ParkedCall } from "$lib/types/ParkedCall";
 import type { McpElicitation } from "$lib/types/McpElicitation";
@@ -200,6 +202,7 @@ afterEach(async () => {
 	await collections.generations.deleteMany({});
 	await collections.generationEvents.deleteMany({});
 	await collections.mcpElicitations.deleteMany({});
+	await collections.abortedGenerations.deleteMany({});
 	await collections.queuedInputs.deleteMany({});
 	await collections.conversations.deleteMany({ title: { $in: ["abandoned turn", RESUMED_TITLE] } });
 });
@@ -669,6 +672,316 @@ describe("resuming a parked wait", () => {
 			(await collections.mcpElicitations.findOne({ elicitationId: "r-mine" }))?.expiresAt
 		).toBeInstanceOf(Date);
 		await collections.mlReviews.deleteMany({ conversationId: row.conversationId });
+	});
+});
+
+describe("stopping a parked turn", () => {
+	it("abandons the waiting park and pending question, closes the turn, and leaves nothing to resurrect", async () => {
+		// A parked turn has no live producer to notice the abort, so Stop must
+		// abandon what it is waiting on — otherwise the sweep resumes the
+		// stopped turn at `resumeAt` with full model and tool side effects.
+		const row = park();
+		await seedParkedTurn(row);
+		await collections.mcpElicitations.insertOne({
+			_id: new ObjectId(),
+			elicitationId: "q-stop",
+			conversationId: row.conversationId,
+			generationId: "gen-old",
+			status: "pending",
+			request: {
+				elicitationId: "q-stop",
+				server: "assistant",
+				mode: "form",
+				message: "Which?",
+				fields: [],
+			},
+			pending: { kind: "ask", messageId: row.messageId, toolCallId: "call-2", toolUuid: "uuid-2" },
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+
+		await abortRunningTurn(row.conversationId);
+
+		expect(await collections.parkedCalls.findOne({ _id: row._id })).toMatchObject({
+			status: "abandoned",
+			abandonedReason: "Stopped by the user",
+		});
+		expect(await collections.mcpElicitations.findOne({ elicitationId: "q-stop" })).toMatchObject({
+			status: "resolved",
+			action: "cancel",
+			resolution: "aborted",
+			resume: { status: "abandoned", abandonedReason: "Stopped by the user" },
+		});
+		const state = await collections.turnStates.findOne({ conversationId: row.conversationId });
+		expect(state?.status).toBe("failed");
+		const message = await storedAssistant(row);
+		expect(message?.interrupted).toBe(true);
+		expect(message?.updates?.at(-1)).toMatchObject({ type: "turnState", state: "failed" });
+		// The transcript reads a question's resolution from this update alone;
+		// without it the cancelled question stays answerable after a reload.
+		expect(message?.updates).toContainEqual({
+			type: MessageUpdateType.Elicitation,
+			subtype: MessageElicitationUpdateType.Resolved,
+			elicitationId: "q-stop",
+			action: "cancel",
+			resolution: "aborted",
+		});
+		// The stop marker is consumed by the abandon, so it cannot abort the next turn.
+		expect(
+			await collections.abortedGenerations.findOne({ conversationId: row.conversationId })
+		).toBeNull();
+
+		await sweepParkedCalls();
+		expect(generation.runs).toHaveLength(0);
+	});
+
+	it("keeps the stop marker while another turn in the conversation is still running", async () => {
+		// The marker is the only stop signal a producer on another pod gets; the
+		// local registry cannot reach it.
+		const row = park();
+		await seedParkedTurn(row);
+		await collections.turnStates.insertOne({
+			_id: new ObjectId(),
+			conversationId: row.conversationId,
+			messageId: "msg-newer",
+			producerId: "gen-other-pod",
+			status: "running",
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+
+		await abortRunningTurn(row.conversationId);
+
+		expect((await collections.turnStates.findOne({ messageId: row.messageId }))?.status).toBe(
+			"failed"
+		);
+		expect(
+			await collections.abortedGenerations.findOne({ conversationId: row.conversationId })
+		).not.toBeNull();
+	});
+
+	it("records the caller's reason, so a Slack or automation stop says where it came from", async () => {
+		const row = park();
+		await seedParkedTurn(row);
+
+		await stopConversation({
+			params: { id: row.conversationId.toHexString() },
+			locals: { sessionId: "s" } as App.Locals,
+			request: new Request("http://run.internal/stop", { method: "POST" }),
+			reason: "Stopped from Slack",
+		});
+
+		expect((await collections.parkedCalls.findOne({ _id: row._id }))?.abandonedReason).toBe(
+			"Stopped from Slack"
+		);
+		expect((await collections.turnStates.findOne({ messageId: row.messageId }))?.error).toBe(
+			"Stopped from Slack"
+		);
+	});
+
+	it("closes every parked turn in the conversation, not just one", async () => {
+		// A web chat can send a new message while an older question waits, so
+		// two turns can be parked at once; one left open reads alive forever.
+		const row = park();
+		await seedParkedTurn(row);
+		await collections.conversations.updateOne({ _id: row.conversationId }, {
+			$push: {
+				messages: {
+					id: "msg-older",
+					from: "assistant",
+					content: "",
+					updates: [],
+					ancestors: ["u1"],
+					children: [],
+				},
+			},
+		} as never);
+		await collections.turnStates.insertOne({
+			_id: new ObjectId(),
+			conversationId: row.conversationId,
+			messageId: "msg-older",
+			producerId: "gen-older",
+			status: "awaiting_input",
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+
+		await abortRunningTurn(row.conversationId);
+
+		for (const messageId of [row.messageId, "msg-older"]) {
+			expect((await collections.turnStates.findOne({ messageId }))?.status).toBe("failed");
+			const conv = await collections.conversations.findOne({ _id: row.conversationId });
+			const message = conv?.messages.find((m) => m.id === messageId);
+			expect(message?.interrupted).toBe(true);
+			expect(message?.updates?.at(-1)).toMatchObject({ type: "turnState", state: "failed" });
+		}
+	});
+
+	it("keeps the stop marker for a fresh run that has not recorded its turn state yet", async () => {
+		const row = park();
+		await seedParkedTurn(row);
+		await collections.generations.insertOne({
+			_id: new ObjectId(),
+			generationId: "gen-starting",
+			conversationId: row.conversationId,
+			messageId: "msg-newer",
+			status: "running",
+			seq: 0,
+			lastHeartbeatAt: new Date(),
+			startedAt: new Date(),
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+
+		await abortRunningTurn(row.conversationId);
+
+		expect(
+			await collections.abortedGenerations.findOne({ conversationId: row.conversationId })
+		).not.toBeNull();
+	});
+});
+
+describe("stopping a resumed turn", () => {
+	/** Starts a resume whose run blocks until its abort signal fires. */
+	async function resumeUntilRunning(row: ParkedCall) {
+		let sawAbort = false;
+		generation.run = async function* (ctx) {
+			yield { type: MessageUpdateType.Stream, token: "working" };
+			await new Promise<void>((resolve) => {
+				ctx.abortController.signal.addEventListener("abort", () => resolve(), { once: true });
+			});
+			sawAbort = ctx.abortController.signal.aborted;
+		};
+		const running = resumeParkedCall(row);
+		while (generation.runs.length === 0) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		return { running, sawAbort: () => sawAbort };
+	}
+
+	it("the in-process registry abort reaches the resumed run", async () => {
+		const row = park();
+		await seedParkedTurn(row);
+		const { running, sawAbort } = await resumeUntilRunning(row);
+
+		AbortRegistry.getInstance().abort(row.conversationId.toString());
+		await running;
+
+		expect(sawAbort()).toBe(true);
+		expect((await collections.parkedCalls.findOne({ _id: row._id }))?.status).toBe("resumed");
+	});
+
+	it("keeps a stop's updates when it lands after the run parked again but before the save", async () => {
+		// The final save rewrites every message from the run's pre-stop copy; the
+		// abandoned wait must not come back as a live countdown.
+		const row = park();
+		await seedParkedTurn(row);
+		generation.run = async function* (ctx) {
+			yield await turnWaiting(
+				{
+					conversationId: row.conversationId,
+					messageId: row.messageId,
+					producerId: ctx.generationId ?? "",
+				},
+				{ until: new Date(Date.now() + 60_000), reason: "again" }
+			);
+			await collections.parkedCalls.insertOne(
+				park({
+					conversationId: row.conversationId,
+					toolUuid: "uuid-again",
+					resumeAt: new Date(Date.now() + 60_000),
+				})
+			);
+			await abortRunningTurn(row.conversationId);
+		};
+
+		await resumeParkedCall(row);
+
+		expect((await collections.turnStates.findOne({ messageId: row.messageId }))?.status).toBe(
+			"failed"
+		);
+		const message = await storedAssistant(row);
+		const states = (message?.updates ?? []).filter((u) => u.type === MessageUpdateType.TurnState);
+		expect(states.at(-1)).toMatchObject({ state: "failed", error: "Stopped by the user" });
+		expect(message?.interrupted).toBe(true);
+	});
+
+	it("does not run a turn stopped after the sweep claimed it but before it started", async () => {
+		// The stop only abandons `waiting` rows, so a claimed (`resuming`) row
+		// survives it; the resume must not flip the failed turn back to running.
+		const row = park();
+		await seedParkedTurn(row);
+		const claimed = await collections.parkedCalls.findOneAndUpdate(
+			{ _id: row._id },
+			{ $set: { status: "resuming", takenAt: new Date() }, $inc: { attempts: 1 } },
+			{ returnDocument: "after" }
+		);
+		if (!claimed) throw new Error("claim failed");
+
+		await abortRunningTurn(row.conversationId);
+		await resumeParkedCall(claimed);
+
+		expect(generation.runs).toHaveLength(0);
+		expect((await collections.turnStates.findOne({ messageId: row.messageId }))?.status).toBe(
+			"failed"
+		);
+		expect((await collections.parkedCalls.findOne({ _id: row._id }))?.status).toBe("abandoned");
+		const message = await storedAssistant(row);
+		expect(message?.updates?.at(-1)).toMatchObject({ type: "turnState", state: "failed" });
+	});
+
+	it("releases the stop wiring when the resume fails before its run starts", async () => {
+		const row = park();
+		await seedParkedTurn(row);
+		const registry = AbortRegistry.getInstance();
+		const register = vi.spyOn(registry, "register");
+		const unregister = vi.spyOn(registry, "unregister");
+		failConversationWrite("messages.$.generationId", new Error("transient write failure"));
+
+		await expect(resumeParkedCall(row)).rejects.toThrow("transient write failure");
+
+		const controller = register.mock.calls[0]?.[1];
+		expect(controller).toBeDefined();
+		expect(unregister).toHaveBeenCalledWith(row.conversationId.toString(), controller);
+	});
+
+	it("stores a run stopped before its final answer as interrupted", async () => {
+		// Retry and the Slack status read the message flag; without it a stopped
+		// resume reads Finished and cannot be retried.
+		const row = park();
+		await seedParkedTurn(row);
+		const { running } = await resumeUntilRunning(row);
+
+		AbortRegistry.getInstance().abort(row.conversationId.toString());
+		await running;
+
+		const message = await storedAssistant(row);
+		expect(message?.interrupted).toBe(true);
+		expect(message?.updates).toContainEqual({
+			type: MessageUpdateType.FinalAnswer,
+			text: "working",
+			interrupted: true,
+		});
+	});
+
+	it("a stop marker reaches the resumed run from another pod", async () => {
+		const row = park();
+		await seedParkedTurn(row);
+		const { running, sawAbort } = await resumeUntilRunning(row);
+
+		await collections.abortedGenerations.insertOne({
+			_id: new ObjectId(),
+			conversationId: row.conversationId,
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as never);
+		await running;
+
+		expect(sawAbort()).toBe(true);
+		// The aborted resume consumes the marker, like a fresh run's finalize does.
+		expect(
+			await collections.abortedGenerations.findOne({ conversationId: row.conversationId })
+		).toBeNull();
 	});
 });
 

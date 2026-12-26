@@ -1,6 +1,7 @@
 import { authCondition } from "$lib/server/auth";
 import { collections } from "$lib/server/database";
 import { AbortRegistry } from "$lib/server/abortRegistry";
+import { abandonParkedTurn } from "$lib/server/generation/abandonParkedTurn";
 import { cancelAllQueuedInputs } from "$lib/server/queuedInputs/store";
 import { error } from "@sveltejs/kit";
 import { ObjectId } from "mongodb";
@@ -18,10 +19,13 @@ export async function stopConversation({
 	params,
 	locals,
 	request,
+	reason,
 }: {
 	params: { id: string };
 	locals: App.Locals;
 	request: Request;
+	/** recorded on what the stop abandons; defaults to a stop from the chat */
+	reason?: string;
 }) {
 	if (!locals.user && !locals.sessionId) {
 		error(401, "Unauthorized");
@@ -50,14 +54,16 @@ export async function stopConversation({
 
 	// cancelled before the abort since an ending turn starts whatever is still queued
 	const cancelledQueuedInputs = await cancelAllQueuedInputs(conversationId);
-	await abortRunningTurn(conversationId, stopPoint);
+	await abortRunningTurn(conversationId, stopPoint, reason);
 
 	return Response.json({ cancelledQueuedInputs });
 }
 
 export async function abortRunningTurn(
 	conversationId: ObjectId,
-	stopPoint?: z.infer<typeof stopPointSchema>
+	stopPoint?: z.infer<typeof stopPointSchema>,
+	/** recorded on the parked rows and turn state this stop abandons */
+	reason = "Stopped by the user"
 ): Promise<void> {
 	// Write the marker before aborting the in-process registry so a finalize
 	// triggered by a same-pod abort always finds the stop point on it.
@@ -71,4 +77,9 @@ export async function abortRunningTurn(
 	);
 
 	AbortRegistry.getInstance().abort(conversationId.toString());
+
+	// A parked turn has no live producer for the registry (or a cross-pod
+	// watcher) to abort: abandon what it is waiting on, or the sweeper
+	// resurrects the stopped turn at `resumeAt`.
+	await abandonParkedTurn(conversationId, reason);
 }

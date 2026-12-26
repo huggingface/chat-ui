@@ -37,12 +37,15 @@ import type { ParkedCall } from "$lib/types/ParkedCall";
 import type { TextGenerationContext } from "$lib/server/textGeneration/types";
 import { createGenerationWriter } from "./writer";
 import { applyUpdateToMessage } from "./applyUpdate";
-import { turnAbandoned, turnEnded, turnRunning, turnUnsaved } from "./turnState";
+import { turnAbandoned, turnEnded, turnResumeClaimed, turnRunning, turnUnsaved } from "./turnState";
+import { persistStopOutcome } from "./abandonParkedTurn";
 import { compressUpdatesForStorage, messageForStorage } from "./compressUpdates";
 import { offloadStoredToolImages } from "$lib/server/files/toolImages";
 import { takeQueuedInputs } from "$lib/server/queuedInputs/deliver";
 import { restoreRunningShape } from "$lib/utils/messageShape";
 import { decryptSessionOauth } from "$lib/server/sessionOauth";
+import { AbortRegistry } from "$lib/server/abortRegistry";
+import { clearStaleStopMarker, watchStopMarker } from "./stopMarker";
 
 const SWEEP_BATCH = 5;
 /** A row this many attempts deep is not going to resume; stop burning turns on it. */
@@ -359,38 +362,76 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 	const promptedAt = new Date();
 	const abortController = new AbortController();
 
-	// The browser finds a running turn through the last assistant message's
-	// generationId. A resumed run that leaves the parked turn's id in place is
-	// invisible: its output only appears on a manual refresh.
-	message.generationId = generationId;
-	const harness = stampMlHarness(message, conv, model);
-	await collections.conversations.updateOne(
-		{ _id: conv._id, "messages.id": message.id },
-		{
-			$set: {
-				"messages.$.generationId": generationId,
-				...(harness ? { "messages.$.harness": harness } : {}),
-				updatedAt: new Date(),
-			},
-		}
-	);
+	// A stop from before this resume was announced is stale; one from during
+	// it is not. Clear before the generationId stamp below announces the run
+	// (see stopMarker), then register + watch like a fresh run does — without
+	// this, Stop could not reach a resumed turn at all.
+	await clearStaleStopMarker(conv._id);
+	AbortRegistry.getInstance().register(conv._id.toString(), abortController);
+	const stopWatching = watchStopMarker(conv._id, abortController);
+	const releaseStop = () => {
+		stopWatching();
+		AbortRegistry.getInstance().unregister(conv._id.toString(), abortController);
+	};
 
-	const writer = await createGenerationWriter({
-		generationId,
+	// After registering, so a stop from here on reaches this run: one before it
+	// closed the turn but left this claimed row behind.
+	const resumable = await turnResumeClaimed({
 		conversationId: conv._id,
 		messageId: message.id,
-		continueFromSeq: message.materializedSeq,
+		producerId: generationId,
 		...(park.userId ? { userId: park.userId } : {}),
 		...(locals.sessionId ? { sessionId: locals.sessionId } : {}),
-		snapshot: () => ({
-			content: message.content,
-			reasoning: message.reasoning,
-			files: message.files,
-			routerMetadata: message.routerMetadata,
-			updates: compressUpdatesForStorage(message.updates),
-		}),
+	}).catch((err) => {
+		releaseStop();
+		throw err;
 	});
+	if (!resumable) {
+		releaseStop();
+		return abandon(park, "the turn was stopped before it resumed");
+	}
 
+	let writer: Awaited<ReturnType<typeof createGenerationWriter>>;
+	try {
+		// The browser finds a running turn through the last assistant message's
+		// generationId. A resumed run that leaves the parked turn's id in place is
+		// invisible: its output only appears on a manual refresh.
+		message.generationId = generationId;
+		const harness = stampMlHarness(message, conv, model);
+		await collections.conversations.updateOne(
+			{ _id: conv._id, "messages.id": message.id },
+			{
+				$set: {
+					"messages.$.generationId": generationId,
+					...(harness ? { "messages.$.harness": harness } : {}),
+					updatedAt: new Date(),
+				},
+			}
+		);
+
+		writer = await createGenerationWriter({
+			generationId,
+			conversationId: conv._id,
+			messageId: message.id,
+			continueFromSeq: message.materializedSeq,
+			...(park.userId ? { userId: park.userId } : {}),
+			...(locals.sessionId ? { sessionId: locals.sessionId } : {}),
+			snapshot: () => ({
+				content: message.content,
+				reasoning: message.reasoning,
+				files: message.files,
+				routerMetadata: message.routerMetadata,
+				updates: compressUpdatesForStorage(message.updates),
+			}),
+		});
+	} catch (err) {
+		// The run's own cleanup below never starts; without this every failed
+		// attempt leaves a registered controller and a marker poll behind.
+		releaseStop();
+		throw err;
+	}
+
+	let finalAnswerReceived = false;
 	const apply = (event: MessageUpdate) => {
 		const applied = applyUpdateToMessage(event, {
 			message,
@@ -399,7 +440,18 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 			isRouterModel: Boolean(model.isRouter),
 		});
 		if (applied.skipped) return;
+		if (applied.finalAnswerReceived) finalAnswerReceived = true;
 		writer.push(event);
+	};
+	// A stopped run can end without a FinalAnswer; the message flag is what
+	// retry and the Slack status read, so set it like askResume does.
+	const markInterruptedIfStopped = () => {
+		if (!abortController.signal.aborted || finalAnswerReceived) return;
+		apply({
+			type: MessageUpdateType.FinalAnswer,
+			text: message.content.slice(initialContent.length),
+			interrupted: true,
+		});
 	};
 
 	const persist = async () => {
@@ -499,6 +551,7 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 		};
 
 		for await (const event of textGeneration(ctx)) apply(event);
+		markInterruptedIfStopped();
 		// A resumed turn may park again — on another wait, or on a question. Either
 		// way this run's lifecycle closes with `finished`, matching what the route
 		// does when a fresh turn parks: the client derives liveness from the LAST
@@ -513,17 +566,32 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 		if (endedUpdate) apply(endedUpdate);
 		turnClosed = Boolean(endedUpdate);
 	} catch (err) {
-		hasError = true;
-		logger.error({ err, parkedCallId: park.parkedCallId }, "[parked] resumed turn failed");
+		// A Stop surfaces as a throw from the provider call; that is not a failure.
+		const aborted = abortController.signal.aborted;
+		hasError = !aborted;
 		const errorMessage = err instanceof Error ? err.message : "The resumed turn failed.";
-		apply({
-			type: MessageUpdateType.Status,
-			status: MessageUpdateStatus.Error,
-			message: errorMessage,
-		});
-		const failedUpdate = await turnEnded(turnKey, { failed: true, error: errorMessage });
+		if (!aborted) {
+			logger.error({ err, parkedCallId: park.parkedCallId }, "[parked] resumed turn failed");
+			apply({
+				type: MessageUpdateType.Status,
+				status: MessageUpdateStatus.Error,
+				message: errorMessage,
+			});
+		}
+		markInterruptedIfStopped();
+		const failedUpdate = await turnEnded(
+			turnKey,
+			aborted ? { failed: false } : { failed: true, error: errorMessage }
+		);
 		if (failedUpdate) apply(failedUpdate);
 		turnClosed = Boolean(failedUpdate);
+	} finally {
+		releaseStop();
+		if (abortController.signal.aborted) {
+			await collections.abortedGenerations
+				.deleteOne({ conversationId: conv._id })
+				.catch((err) => logger.warn({ err }, "[parked] failed to consume stop marker"));
+		}
 	}
 
 	// Settled before the save: the run is over, so a re-claim could only repeat
@@ -587,7 +655,17 @@ async function resumeParkedCallInner(park: ParkedCall): Promise<void> {
 			if (failedUpdate) apply(failedUpdate);
 		}
 	} finally {
-		await writer.finish({ status: hasError ? "error" : "completed" });
+		await writer.finish({
+			status: hasError ? "error" : abortController.signal.aborted ? "interrupted" : "completed",
+		});
+	}
+	// The save and the writer's final snapshot both rewrite the message from
+	// this run's copy, dropping what a stop that abandoned a park it recorded
+	// pushed meanwhile.
+	if (!turnClosed && !hasError) {
+		await persistStopOutcome(conv._id, message.id).catch((err) =>
+			logger.warn({ err }, "[parked] failed to restore a stop's updates after the save")
+		);
 	}
 	if (turnClosed && isMlAssistantConversation(conv)) {
 		const { kickQueuedTurn } = await import("$lib/server/queuedInputs/drain");

@@ -77,6 +77,7 @@ const { POST: ANSWER } = await import("../../../../routes/conversation/[id]/elic
 const { submitElicitationAnswer, claimElicitationResume, RESUME_LEASE_MS } =
 	await import("$lib/server/mcp/elicitation");
 const { sweepAnsweredAsks, resumeAnsweredAsk } = await import("../askResume");
+const { abortRunningTurn } = await import("../stopConversation");
 
 const MODEL_ID = "test-org/test-model";
 
@@ -520,6 +521,24 @@ describe("the sweep for answers nothing continued", () => {
 		expect(await collections.mcpElicitations.findOne({ elicitationId })).toMatchObject({
 			resume: { status: "resumed", attempts: 1 },
 		});
+	});
+
+	it("records, but does not run, an answer whose turn was stopped before it continued", async () => {
+		// The stop only cancels pending prompts, so an answered one survives it;
+		// continuing it would flip the stopped turn back to running.
+		const { conv, locals } = await newConversation();
+		scriptRounds([ASK, { content: "Postgres it is." }]);
+		const elicitationId = await parkOnQuestion(conv, locals);
+		const parked = lastAssistant(await reload(conv));
+		await answerAndDie(conv, elicitationId);
+		await abortRunningTurn(conv._id);
+		await backdate(elicitationId, 60_000);
+
+		await sweepAnsweredAsks();
+
+		expect(mocks.create).toHaveBeenCalledTimes(1);
+		expect(await turnStatus(conv, parked.id)).toBe("failed");
+		expect(JSON.stringify(toolResults(lastAssistant(await reload(conv))))).toContain("Postgres");
 	});
 
 	it("leaves an answer the endpoint may still be continuing", async () => {

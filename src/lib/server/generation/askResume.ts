@@ -50,8 +50,10 @@ import {
 	turnAnsweredWithoutRun,
 	turnAwaitingInput,
 	turnEnded,
+	turnResumeClaimed,
 	turnRunning,
 } from "./turnState";
+import { persistStopOutcome } from "./abandonParkedTurn";
 import { compressUpdatesForStorage, messageForStorage } from "./compressUpdates";
 import { restoreRunningShape } from "$lib/utils/messageShape";
 
@@ -289,6 +291,19 @@ export async function resumeAnsweredAsk({
 	}
 
 	const generationId = randomUUID();
+	// A stop after the answer claimed this prompt closed the turn but could not
+	// reach a run that has not started; the answer still goes on record.
+	const resumable = await turnResumeClaimed({
+		conversationId: conv._id,
+		messageId: message.id,
+		producerId: generationId,
+		...(conv.userId ? { userId: conv.userId } : {}),
+		...(locals.sessionId ? { sessionId: locals.sessionId } : {}),
+	});
+	if (!resumable) {
+		await storeAnswerOnly(conv, message, row);
+		return { outcome: "answered" };
+	}
 	restoreRunningShape(message);
 	const initialContent = message.content;
 	const promptedAt = new Date();
@@ -492,6 +507,14 @@ export async function resumeAnsweredAsk({
 			await writer.finish({
 				status: failure !== undefined ? "error" : aborted ? "interrupted" : "completed",
 			});
+			// The save and the writer's final snapshot both rewrite the message from
+			// this run's copy, dropping what a stop that abandoned a park this run
+			// recorded pushed meanwhile.
+			if (!turnClosed) {
+				await persistStopOutcome(conversationId, message.id).catch((err) =>
+					logger.warn({ err, elicitationId }, "[ask] failed to restore a stop's updates")
+				);
+			}
 			if (aborted) {
 				await collections.abortedGenerations
 					.deleteOne({ conversationId })
