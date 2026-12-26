@@ -59,6 +59,7 @@
 	interface Props {
 		message: Message;
 		loading?: boolean;
+		stopping?: boolean;
 		isAuthor?: boolean;
 		readOnly?: boolean;
 		slackManaged?: boolean;
@@ -73,6 +74,7 @@
 	let {
 		message,
 		loading = false,
+		stopping = false,
 		isAuthor = true,
 		readOnly = false,
 		slackManaged = false,
@@ -115,7 +117,8 @@
 
 	function handleKeyDown(e: KeyboardEvent) {
 		if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-			editFormEl?.requestSubmit();
+			e.preventDefault();
+			if (!loading && !stopping) editFormEl?.requestSubmit();
 		}
 		if (e.key === "Escape") {
 			editMsdgId = null;
@@ -600,6 +603,7 @@
 						<button
 							class="btn rounded-xs p-1 text-xs text-gray-400 hover:text-gray-500 focus:ring-0 dark:text-gray-400 dark:hover:text-gray-300"
 							title="Retry"
+							disabled={stopping}
 							type="button"
 							onclick={() => {
 								onretry?.({ id: message.id });
@@ -714,6 +718,7 @@
 						bind:this={editFormEl}
 						onsubmit={(e) => {
 							e.preventDefault();
+							if (loading || stopping) return;
 							onretry?.({ content: editContentEl?.value, id: message.id });
 							editMsdgId = null;
 						}}
@@ -730,11 +735,11 @@
 							<button
 								type="submit"
 								class="btn rounded-lg px-3 py-1.5 text-sm
-                                {loading
+                                {loading || stopping
 									? 'bg-gray-200 text-gray-400 dark:bg-gray-800 dark:text-gray-600'
 									: 'bg-gray-100 text-gray-600 hover:bg-gray-200 hover:text-gray-800 focus:ring-0 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-gray-200'}
 								"
-								disabled={loading}
+								disabled={loading || stopping}
 							>
 								Send
 							</button>
@@ -767,6 +772,7 @@
 								? '[@media(hover:none)]:flex'
 								: ''}"
 							title="Edit"
+							disabled={stopping}
 							type="button"
 							onclick={() => {
 								if (requireAuthUser()) return;

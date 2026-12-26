@@ -140,6 +140,7 @@
 		messages?: Message[];
 		messagesAlternatives?: Message["id"][][];
 		loading?: boolean;
+		stopping?: boolean;
 		pending?: boolean;
 		resuming?: boolean;
 		shared?: boolean;
@@ -164,6 +165,7 @@
 		messages = [],
 		messagesAlternatives = [],
 		loading = false,
+		stopping = false,
 		pending = false,
 		resuming = false,
 		shared = false,
@@ -270,6 +272,7 @@
 	let draftIsSideQuestion = $derived(Boolean(sideQuestionPanel) && isWebSideQuestion(draft));
 
 	const handleSubmit = () => {
+		if (stopping) return;
 		if (sideQuestionPanel?.intercept(draft)) {
 			draft = "";
 			return;
@@ -368,9 +371,9 @@
 	// Preview "ask to fix" buttons (artifact panel footer, fullscreen preview
 	// modals) send their message directly instead of prefilling the composer.
 	// Bypasses the draft on purpose: a half-typed message must survive the click.
-	let canSendFix = $derived(!isReadOnly && !lastIsError);
+	let canSendFix = $derived(!isReadOnly && !lastIsError && !stopping);
 	function sendFixRequest(text: string): boolean {
-		if (requireAuthUser() || loading) return false;
+		if (requireAuthUser() || loading || stopping) return false;
 		tap();
 		chatScroll.notifySend();
 		// Queued attachments (and dashboard views) belong to the user's next message, not to this
@@ -1051,7 +1054,7 @@
 	}
 
 	function triggerPrompt(prompt: string) {
-		if (requireAuthUser() || loading) return;
+		if (requireAuthUser() || loading || stopping) return;
 		draft = prompt;
 		handleSubmit();
 	}
@@ -1254,6 +1257,7 @@
 								{#each turn.messages as message, msgIdx (message.id)}
 									<ChatMessage
 										{loading}
+										{stopping}
 										{message}
 										alternatives={messagesAlternatives.find((a) => a.includes(message.id)) ?? []}
 										isAuthor={!shared}
@@ -1625,7 +1629,8 @@
 											isReadOnly
 												? ''
 												: 'bg-black! text-white! dark:bg-white! dark:text-black!'}"
-											disabled={!draft || isReadOnly}
+											disabled={!draft || isReadOnly || stopping}
+											title={stopping ? "Waiting for the stopped reply to be saved" : undefined}
 											type="submit"
 											aria-label="Send message"
 											name="submit"
