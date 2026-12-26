@@ -4,6 +4,7 @@
 	import LucideCheck from "~icons/lucide/check";
 	import { useSettingsStore } from "$lib/stores/settings";
 	import type { ReasoningEffort } from "$lib/types/Settings";
+	import { resolveReasoningEffort } from "$lib/utils/reasoningEffort";
 
 	interface Props {
 		modelId: string;
@@ -13,13 +14,22 @@
 		 * does go out at this effort — the preset applies it server-side.
 		 */
 		presetEffort?: ReasoningEffort;
+		/**
+		 * Optional subset of effort values advertised by the model's `/v1/models`
+		 * metadata. When set, limits the menu choices to those values (plus Default).
+		 */
+		supportedEfforts?: ReasoningEffort[];
 	}
 
-	let { modelId, presetEffort }: Props = $props();
+	let { modelId, presetEffort, supportedEfforts }: Props = $props();
 
 	const settings = useSettingsStore();
 
-	let current = $derived(presetEffort ?? $settings.reasoningEffortOverrides?.[modelId]);
+	let current = $derived(
+		presetEffort
+			? resolveReasoningEffort(presetEffort, supportedEfforts)
+			: resolveReasoningEffort($settings.reasoningEffortOverrides?.[modelId], supportedEfforts)
+	);
 	let label = $derived(current ? capitalize(current) : "Default");
 
 	function capitalize(s: string) {
@@ -38,12 +48,18 @@
 		settings.instantSet({ reasoningEffortOverrides: next });
 	}
 
-	const OPTIONS: { value: ReasoningEffort | undefined; label: string }[] = [
+	const ALL_OPTIONS: { value: ReasoningEffort | undefined; label: string }[] = [
 		{ value: undefined, label: "Default" },
 		{ value: "low", label: "Low" },
 		{ value: "medium", label: "Medium" },
 		{ value: "high", label: "High" },
 	];
+
+	let options = $derived(
+		supportedEfforts && supportedEfforts.length > 0
+			? ALL_OPTIONS.filter((opt) => opt.value === undefined || supportedEfforts.includes(opt.value))
+			: ALL_OPTIONS
+	);
 </script>
 
 {#if presetEffort}
@@ -65,7 +81,7 @@
 				align="end"
 				sideOffset={6}
 			>
-				{#each OPTIONS as opt (opt.label)}
+				{#each options as opt (opt.label)}
 					<DropdownMenu.Item
 						class="flex h-8 cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-sm select-none focus-visible:outline-hidden data-highlighted:bg-gray-100 dark:data-highlighted:bg-white/10"
 						onSelect={() => setEffort(opt.value)}

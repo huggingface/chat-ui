@@ -21,6 +21,7 @@ import { prepareAttachments } from "$lib/server/textGeneration/utils/attachmentB
 import { fetchWithProviderFallback } from "./providerFallback";
 import { servingProvider } from "./servingProvider";
 import { inferenceBillingHeaders } from "$lib/server/billing";
+import { resolveReasoningEffort } from "$lib/utils/reasoningEffort";
 // uuid import removed (no tool call ids)
 
 const DEFAULT_PIN_HEADER = "X-ChatUI-Default-Provider";
@@ -271,6 +272,11 @@ export async function endpointOai(
 			const baseModelId = model.id ?? model.name;
 			const modelId = provider && provider !== "auto" ? `${baseModelId}:${provider}` : baseModelId;
 
+			const effectiveReasoningEffort = resolveReasoningEffort(
+				reasoningEffort,
+				model.reasoningEfforts
+			);
+
 			const body = {
 				model: modelId,
 				messages: messagesOpenAI,
@@ -284,7 +290,7 @@ export async function endpointOai(
 				top_p: parameters?.top_p,
 				frequency_penalty: parameters?.frequency_penalty,
 				presence_penalty: parameters?.presence_penalty,
-				...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+				...(effectiveReasoningEffort ? { reasoning_effort: effectiveReasoningEffort } : {}),
 			};
 
 			// Handle both streaming and non-streaming responses with appropriate processors

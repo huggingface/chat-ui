@@ -1951,3 +1951,26 @@ describe("runMcpFlow under Omni", () => {
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("runMcpFlow — reasoningEffort constraints", () => {
+	it("omits an unadvertised reasoning_effort and forwards a supported value", async () => {
+		const constrainedModel = {
+			id: "glm-5.3-abliterated",
+			name: "glm-5.3-abliterated",
+			displayName: "GLM-5.3 Abliterated",
+			supportsTools: true,
+			supportsReasoning: true,
+			reasoningEfforts: ["low", "high"],
+			parameters: {},
+		} as never;
+
+		scriptRounds([{ content: "ok" }]);
+		await runFlow({ model: constrainedModel, reasoningEffort: "medium" });
+		expect("reasoning_effort" in mocks.create.mock.calls[0][0]).toBe(false);
+
+		mocks.create.mockReset();
+		scriptRounds([{ content: "ok" }]);
+		await runFlow({ model: constrainedModel, reasoningEffort: "high" });
+		expect(mocks.create.mock.calls[0][0].reasoning_effort).toBe("high");
+	});
+});

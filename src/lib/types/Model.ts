@@ -23,6 +23,7 @@ export type Model = Pick<
 	| "hasInferenceAPI"
 	| "supportsTools"
 	| "supportsReasoning"
+	| "reasoningEfforts"
 	| "supportsArtifacts"
 	| "defaultProvider"
 >;

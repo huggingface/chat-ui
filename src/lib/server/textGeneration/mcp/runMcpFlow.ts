@@ -789,6 +789,7 @@ export async function* runMcpFlow({
 			maxTokens,
 			tools: oaTools,
 			reasoningEffort,
+			supportedReasoningEfforts: targetModel.reasoningEfforts,
 		});
 
 		// Sub-agent builtins run nested tool loops and need the request plumbing

@@ -8,6 +8,7 @@ Chat UI connects to any OpenAI-compatible API endpoint, making it work with:
 - [Ollama](https://ollama.ai)
 - [llama.cpp](https://github.com/ggerganov/llama.cpp)
 - [OpenRouter](https://openrouter.ai)
+- [UncensoredLabs](https://uncensoredlabs.dev)
 - Any other OpenAI-compatible service
 
 **[MCP Tools](./configuration/mcp-tools)**: Function calling via Model Context Protocol (MCP) servers
@@ -29,12 +30,13 @@ OPENAI_API_KEY=hf_************************
 
 You can use any OpenAI-compatible endpoint:
 
-| Provider     | `OPENAI_BASE_URL`                  | `OPENAI_API_KEY` |
-| ------------ | ---------------------------------- | ---------------- |
-| Hugging Face | `https://router.huggingface.co/v1` | `hf_xxx`         |
-| Ollama       | `http://127.0.0.1:11434/v1`        | `ollama`         |
-| llama.cpp    | `http://127.0.0.1:8080/v1`         | `sk-local`       |
-| OpenRouter   | `https://openrouter.ai/api/v1`     | `sk-or-v1-xxx`   |
+| Provider       | `OPENAI_BASE_URL`                  | `OPENAI_API_KEY` |
+| -------------- | ---------------------------------- | ---------------- |
+| Hugging Face   | `https://router.huggingface.co/v1` | `hf_xxx`         |
+| Ollama         | `http://127.0.0.1:11434/v1`        | `ollama`         |
+| llama.cpp      | `http://127.0.0.1:8080/v1`         | `sk-local`       |
+| OpenRouter     | `https://openrouter.ai/api/v1`     | `sk-or-v1-xxx`   |
+| UncensoredLabs | `https://uncensoredlabs.dev/v1`    | `your-api-key`   |
 
 **Step 2 - Install and run:**
 
