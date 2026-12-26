@@ -11,7 +11,12 @@
 
 	let { open = false, title = "", onclose, onsave }: Props = $props();
 
+	// The API rejects titles longer than this (PATCH /api/v2/conversations/[id]).
+	const MAX_TITLE_LENGTH = 100;
+
 	let newTitle = $state("");
+	let trimmedTitle = $derived((newTitle ?? "").trim());
+	let tooLong = $derived(trimmedTitle.length > MAX_TITLE_LENGTH);
 	let inputEl: HTMLInputElement | undefined = $state();
 
 	$effect.pre(() => {
@@ -28,7 +33,7 @@
 
 	function save() {
 		const trimmed = (newTitle ?? "").trim();
-		if (!trimmed) return;
+		if (!trimmed || trimmed.length > MAX_TITLE_LENGTH) return;
 		onsave?.({ title: trimmed });
 		close();
 	}
@@ -76,7 +81,14 @@
 					oninput={(e) => (newTitle = (e.currentTarget as HTMLInputElement).value)}
 					class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-[15px] text-gray-800 outline-hidden placeholder:text-gray-400 focus:ring-2 focus:ring-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 dark:placeholder:text-gray-500 dark:focus:ring-gray-700"
 					placeholder="Enter a title"
+					aria-invalid={tooLong}
+					aria-describedby={tooLong ? "conv-title-error" : undefined}
 				/>
+				{#if tooLong}
+					<p id="conv-title-error" role="alert" class="text-sm text-red-600 dark:text-red-400">
+						Title must be {MAX_TITLE_LENGTH} characters or fewer ({trimmedTitle.length}/{MAX_TITLE_LENGTH}).
+					</p>
+				{/if}
 			</div>
 
 			<div class="flex items-center justify-end gap-2">
@@ -90,7 +102,7 @@
 				<button
 					type="submit"
 					class="inline-flex items-center rounded-xl border border-gray-900 bg-gray-900 px-3 py-1.5 text-sm font-semibold text-white hover:bg-black disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-100 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
-					disabled={!newTitle?.trim()}
+					disabled={!trimmedTitle || tooLong}
 				>
 					Save
 				</button>
