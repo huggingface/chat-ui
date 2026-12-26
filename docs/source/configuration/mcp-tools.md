@@ -21,7 +21,24 @@ Each server entry requires:
 
 - `name` - Display name shown in the UI
 - `url` - MCP server endpoint URL
-- `headers` (optional) - Custom headers for authentication
+- `headers` (optional) - Custom headers for authentication or client identification
+
+#### Example: Custom Headers with a Zero-Auth Server
+
+Some public read-only Streamable HTTP servers require no API key or OAuth token, but expect a descriptive `User-Agent` header (for example, the informational [Health Vietnam](https://github.com/healthvietnam/healthvietnam.com) medical reference MCP):
+
+```ini
+MCP_SERVERS=[
+  {
+    "name": "Health Vietnam",
+    "url": "https://healthvietnam.com/mcp",
+    "headers": {"User-Agent": "HuggingChat-MCP/1.0"}
+  }
+]
+```
+
+> [!NOTE]
+> Public third-party medical endpoints such as `healthvietnam.com/mcp` are strictly informational and non-diagnostic—never send personally identifiable or patient health information (Zero-PHI) to external tools.
 
 ### User Servers (Added from UI)
 
