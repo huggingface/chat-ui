@@ -8,6 +8,7 @@ import {
 import type { StreamingMode } from "$lib/types/Settings";
 import { consumeMessageUpdates, type ConsumeContext } from "./consumeMessageUpdates";
 import { CAUGHT_UP_WAIT_MS, consumeReattachStream } from "./consumeReattachStream";
+import { messageBlocks } from "./messageBlocks";
 import { applyStreamingMode } from "./messageUpdates";
 import { CAUGHT_UP, type ReattachFrame } from "./reattachStream";
 
@@ -163,6 +164,29 @@ describe("consumeReattachStream", () => {
 			expect(message.content).toBe(expected.content);
 			expect(message.content).toBe(SAVED + "backlog hello world, still streaming after the tool");
 			expect(message.updates).toEqual(expected.updates);
+		}
+	);
+
+	it.each(["", "Done"])(
+		"keeps the tool card and only the text before another tab's stop point (%j after the tool)",
+		async (suffix) => {
+			const message = savedMessage();
+			const kept = SAVED + suffix;
+			const frames: ReattachFrame[] = [
+				toolCall,
+				CAUGHT_UP,
+				text("Done. More tokens"),
+				{ type: MessageUpdateType.FinalAnswer, text: kept, interrupted: true },
+			];
+
+			await consumeReattachStream(fromArray(frames), message, context("raw").ctx);
+
+			expect(message.content).toBe(kept);
+			expect(messageBlocks(message)).toEqual([
+				{ type: "text", content: SAVED },
+				{ type: "tool", uuid: toolCall.uuid, updates: [toolCall] },
+				...(suffix ? [{ type: "text", content: suffix }] : []),
+			]);
 		}
 	);
 
