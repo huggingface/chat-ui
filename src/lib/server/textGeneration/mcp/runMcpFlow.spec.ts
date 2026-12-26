@@ -1951,3 +1951,43 @@ describe("runMcpFlow under Omni", () => {
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("runMcpFlow system prompt (#2843)", () => {
+	const P = "Always reply in French.";
+	const storedCopyHistory = [
+		{ from: "system", content: P, id: "s" },
+		{ from: "user", content: "hello", id: "u" },
+	];
+	const occurrences = (text: string, part: string) => text.split(part).length - 1;
+
+	it("sends the conversation preprompt only once when the root system message repeats it", async () => {
+		scriptRounds([{ content: "Bonjour" }]);
+		await runFlow({
+			conv: { _id: new ObjectId(), preprompt: P },
+			messages: storedCopyHistory,
+			preprompt: P,
+		} as never);
+
+		const sent = requestMessages(0);
+		expect(sent[0]?.role).toBe("system");
+		const system = String(sent[0]?.content);
+		expect(occurrences(system, P)).toBe(1);
+		expect(system.endsWith(P)).toBe(true);
+	});
+
+	it("still appends a leading system message that differs from the preprompt", async () => {
+		scriptRounds([{ content: "answer" }]);
+		await runFlow({
+			conv: { _id: new ObjectId(), preprompt: P },
+			messages: [
+				{ from: "system", content: "Answer as a pirate.", id: "s" },
+				{ from: "user", content: "hello", id: "u" },
+			],
+			preprompt: P,
+		} as never);
+
+		const system = String(requestMessages(0)[0]?.content);
+		expect(system.endsWith("\n\nAnswer as a pirate.")).toBe(true);
+		expect(occurrences(system, P)).toBe(1);
+	});
+});

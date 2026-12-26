@@ -15,6 +15,7 @@ import type { Endpoint } from "../endpoints";
 import type OpenAI from "openai";
 import { createImageProcessorOptionsValidator, makeImageProcessor } from "../images";
 import { prepareMessagesWithFiles } from "$lib/server/textGeneration/utils/prepareFiles";
+import { isStoredPrepromptCopyOfResolved } from "../dropDuplicatePreprompt";
 import { historyWindowEnabled } from "$lib/server/textGeneration/utils/historyWindowFlag";
 import { windowLimitChars } from "$lib/server/textGeneration/utils/historyWindow";
 import { prepareAttachments } from "$lib/server/textGeneration/utils/attachmentBudget";
@@ -257,8 +258,16 @@ export async function endpointOai(
 						(typeof messagesOpenAI[0].content === "string"
 							? (messagesOpenAI[0].content as string)
 							: "") || "";
-					messagesOpenAI[0].content =
-						normalizedPreprompt + (userSystemPrompt ? "\n\n" + userSystemPrompt : "");
+					// The root system message repeats the conversation's preprompt, which
+					// is kept through windowing so a large prompt counts against it. Now
+					// that the history is fitted, replace the copy instead of prepending
+					// the preprompt to it, so the prompt is sent once.
+					messagesOpenAI[0].content = isStoredPrepromptCopyOfResolved(
+						userSystemPrompt,
+						normalizedPreprompt
+					)
+						? normalizedPreprompt
+						: normalizedPreprompt + (userSystemPrompt ? "\n\n" + userSystemPrompt : "");
 				}
 			} else {
 				// Insert a system message only if the preprompt is non-empty
