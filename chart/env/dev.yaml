@@ -105,6 +105,7 @@ envVars:
   MODELS: >
     [
       { "id": "omni", "supportsArtifacts": true },
+      { "id": "CohereLabs/c4ai-command-r-08-2024", "description": "32B Command R for multilingual RAG, tool use, and 128K context.", "supportsArtifacts": true },
       { "id": "zai-org/GLM-5.4", "description": "Flagship 754B Loop Transformer for generalized coding with 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "tencent/Hy4.1-flash", "description": "Updated 220B vision MoE with stronger knowledge work, frontend, and computer use.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "Motif-Technologies/Motif-3", "description": "314B MoE with 13B active for agentic tool use, Korean and English.", "supportsArtifacts": true },
@@ -122,7 +123,6 @@ envVars:
       { "id": "Amazon-FMR/Ergo", "description": "Amazon's 1.1T MoE with 55B active for agentic coding and 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "tencent/Hy4-flash", "description": "Cost-efficient 220B vision MoE with 12B active and 1M context.", "supportsReasoning": true, "supportsArtifacts": true },
       { "id": "inclusionAI/LingSante-3.1-air-VL", "description": "Medical vision-language MoE for imaging reports, health assessment, and GUI agents.", "supportsReasoning": true, "supportsArtifacts": true },
-      { "id": "XiaomiMiMo/MiMo-V2.6-Flash-MOPD", "description": "MOPD-distilled MiMo-V2.6-Flash with fewer repeated tool calls in agentic work.", "supportsArtifacts": true },
       { "id": "tngtech/DeepSeek-TNG-R1T2-Chimera", "description": "671B Chimera merging R1, R1-0528, and V3-0324 for faster reasoning.", "supportsArtifacts": true },
       { "id": "ByteDance-Seed/UI-TARS-1.5-7B", "description": "Vision-language GUI agent for screen understanding and computer control." },
       { "id": "CohereLabs/command-a-plus-05-2026-bf16", "description": "Flagship 218B Command A+ for enterprise agents, vision, and tool use.", "supportsArtifacts": true },
@@ -130,7 +130,6 @@ envVars:
       { "id": "LiquidAI/LFM2.5-24B-A2B", "description": "Liquid 24B MoE with 2B active, always reasoning, built for tool agents." },
       { "id": "LiquidAI/LFM3-1.7B", "description": "Compact 1.7B reasoning model with 256K context for agents and tools." },
       { "id": "Qwen/Qwen2.5-VL-72B-Instruct", "description": "72B vision-language Qwen for document parsing, charts, video, and visual agents.", "supportsArtifacts": true },
-      { "id": "Qwen/Qwen3-30B-A3B-Instruct-2507", "description": "Non-thinking 30B MoE with 3B active params and 256K context." },
       { "id": "Qwen/Qwen3-Coder-30B-A3B-Instruct", "description": "Compact 30B MoE coder with 3B active params for agentic coding." },
       { "id": "Qwen/Qwen3-Coder-480B-A35B-Instruct", "description": "Flagship 480B MoE coder with 35B active for repository-scale agentic coding.", "supportsArtifacts": true },
       { "id": "Qwen/Qwen3-Coder-Next", "description": "80B hybrid-attention MoE coder with 3B active, built for coding agents.", "supportsArtifacts": true },
