@@ -192,6 +192,13 @@ describe("withJobFailedNote", () => {
 		expect(withJobFailedNote(JOB_CHECK_TOOL_NAME, report)).toBe(report);
 	});
 
+	it("stays linear on a long run of spaces after status", () => {
+		const report = `- Status${" ".repeat(2_000)}x`;
+		const start = performance.now();
+		expect(withJobFailedNote(JOB_CHECK_TOOL_NAME, report)).toBe(report);
+		expect(performance.now() - start).toBeLessThan(500);
+	});
+
 	it("only reads check_job's reports", () => {
 		expect(withJobFailedNote("hf_jobs", "- Status: failed.")).toBe("- Status: failed.");
 	});
