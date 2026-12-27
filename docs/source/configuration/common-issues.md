@@ -28,6 +28,14 @@ If models aren't appearing in the UI:
 2. Check that `OPENAI_API_KEY` is valid
 3. Ensure the endpoint returns models at `${OPENAI_BASE_URL}/models`
 
+`OPENAI_BASE_URL` must point to the OpenAI-compatible API **base**, including its version
+path (for example `https://my-host/v1`), not just the origin. Chat UI builds the model
+catalog URL by appending `/models` to this value (`src/lib/server/models.ts`), so an
+origin-only value such as `https://my-host` makes the discovery request hit
+`https://my-host/models` and fail with 404. Do not include `/chat/completions` in
+`OPENAI_BASE_URL` — that path is added by the completions client, and appending it here
+would also break model discovery.
+
 ## Database connection errors
 
 For development, you can skip MongoDB entirely - Chat UI will use an embedded database.
