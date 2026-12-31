@@ -18,6 +18,8 @@ export type BuiltinToolResult =
 	| { awaitingInput: true };
 
 export interface BuiltinToolContext {
+	/** Presence only. The parent loop claims the message after dispatch. */
+	hasQueuedInput?: () => Promise<boolean>;
 	/** uuid of this call's Tool updates, shared with any extraUpdates that reference it. */
 	uuid: string;
 	/** The conversation this call belongs to. Absent only where the run has no chat context. */

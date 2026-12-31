@@ -55,6 +55,7 @@ const mocks = vi.hoisted(() => ({
 		async () => undefined
 	),
 	markHarnessEventDelivered: vi.fn(async () => undefined),
+	hasQueuedInputs: vi.fn(async (_conversationId: unknown) => true),
 	takeQueuedInputs: vi.fn<
 		(conversationId: unknown, messageId: string, afterToolUuid: string) => Promise<unknown>
 	>(async () => undefined),
@@ -158,6 +159,9 @@ vi.mock("$lib/server/mlRegistry/midTurn", () => ({
 vi.mock("$lib/server/queuedInputs/deliver", () => ({
 	takeQueuedInputs: mocks.takeQueuedInputs,
 }));
+vi.mock("$lib/server/queuedInputs/store", () => ({
+	hasQueuedInputs: mocks.hasQueuedInputs,
+}));
 vi.mock("$lib/server/mlFiles/store", async (importOriginal) => ({
 	...(await importOriginal<typeof import("$lib/server/mlFiles/store")>()),
 	listMlFiles: mocks.listMlFiles,
@@ -236,8 +240,10 @@ function scriptRounds(rounds: Round[]) {
 function scriptToolResults(output = "tool ok") {
 	mocks.executeToolCalls.mockImplementation(async function* ({
 		calls,
+		hasQueuedInput,
 	}: {
 		calls: Array<{ id: string; name: string; uuid?: string }>;
+		hasQueuedInput?: () => Promise<boolean>;
 	}) {
 		for (const call of calls) {
 			yield {
@@ -250,6 +256,7 @@ function scriptToolResults(output = "tool ok") {
 				},
 			};
 		}
+		await hasQueuedInput?.();
 		yield {
 			type: "complete",
 			summary: {
@@ -332,6 +339,7 @@ beforeEach(() => {
 	mocks.pendingHarnessEvent.mockResolvedValue(undefined);
 	mocks.markHarnessEventDelivered.mockReset();
 	mocks.markHarnessEventDelivered.mockResolvedValue(undefined);
+	mocks.hasQueuedInputs.mockClear();
 	mocks.takeQueuedInputs.mockReset();
 	mocks.takeQueuedInputs.mockResolvedValue(undefined);
 	mocks.prepareHistory.mockReset();
@@ -1351,6 +1359,43 @@ describe("runMcpFlow queued user messages", () => {
 	});
 	const queuedUpdates = (updates: MessageUpdate[]) =>
 		updates.filter((u) => u.type === MessageUpdateType.QueuedInput);
+
+	it("lets a lone research call check for input while the parent delivers it once", async () => {
+		const mode = inMode();
+		mocks.takeQueuedInputs.mockImplementationOnce(async (_id, _messageId, uuid) =>
+			queuedUpdate(uuid)
+		);
+		scriptRounds([
+			{ toolCalls: [{ id: "call_1", name: "research", arguments: '{"task":"t"}' }] },
+			{ content: "switching to 1e-4" },
+		]);
+
+		const { updates } = await runFlow(mode);
+
+		expect(mocks.hasQueuedInputs).toHaveBeenCalledWith(mode.conv?._id);
+		expect(mocks.hasQueuedInputs.mock.invocationCallOrder[0]).toBeLessThan(
+			mocks.takeQueuedInputs.mock.invocationCallOrder[0]
+		);
+		expect(mocks.takeQueuedInputs).toHaveBeenCalledTimes(1);
+		expect(queuedUpdates(updates)).toEqual([queuedUpdate(dispatched()[0].uuid)]);
+		expect(requestMessages(1).at(-1)?.content).toBe(`tool ok\n\n${QUEUED_TEXT}`);
+	});
+
+	it("does not ask a research call to yield while another call runs alongside it", async () => {
+		scriptRounds([
+			{
+				toolCalls: [
+					{ id: "call_1", name: "research", arguments: '{"task":"t"}' },
+					{ id: "call_2", name: "do_thing", arguments: "{}" },
+				],
+			},
+			{ content: "done" },
+		]);
+
+		await runFlow(inMode());
+
+		expect(mocks.hasQueuedInputs).not.toHaveBeenCalled();
+	});
 
 	it("reads a queued message into the round's last tool result before the next request", async () => {
 		mocks.takeQueuedInputs.mockImplementationOnce(async (_id, _messageId, uuid) =>
