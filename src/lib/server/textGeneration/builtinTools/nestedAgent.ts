@@ -186,8 +186,11 @@ const stableStringify = (value: unknown): string =>
 /** how the loop ended, a failure name where a result without a summary fails the run */
 type RunExit = MlAgentRunFailure | "aborted";
 
+/** A partial summary may be followed by another attempt at the same task. */
+export type NestedAgentResult = BuiltinToolResult & { partial?: true };
+
 interface LoopEnd {
-	result: BuiltinToolResult;
+	result: NestedAgentResult;
 	exit: RunExit;
 }
 
@@ -205,7 +208,7 @@ export async function runNestedAgent(
 	spec: NestedAgentSpec,
 	ctx: BuiltinToolContext,
 	deps: NestedAgentDeps
-): Promise<BuiltinToolResult> {
+): Promise<NestedAgentResult> {
 	// every run in a conversation leaves a row, including one that ends before its first request
 	const run = ctx.conversationId
 		? startAgentRun({
@@ -249,7 +252,7 @@ async function runLoop(
 	/** model requests made with tools offered, read even when the loop throws */
 	progress: { iterations: number }
 ): Promise<LoopEnd> {
-	const exitWith = (result: BuiltinToolResult, exit: RunExit): LoopEnd => ({ result, exit });
+	const exitWith = (result: NestedAgentResult, exit: RunExit): LoopEnd => ({ result, exit });
 
 	const allowedBuiltins = deps.hostBuiltinTools.filter((tool) => spec.allowedTools.has(tool.name));
 	const builtinNames = new Set(allowedBuiltins.map((tool) => tool.name));
@@ -350,12 +353,20 @@ async function runLoop(
 	const forcedSummary = async (
 		stopPrompt: string,
 		failureText: string,
-		exit: "context_limit" | "iteration_limit"
+		reason: "context_limit" | "iteration_limit" | "steering"
 	): Promise<LoopEnd> => {
 		messages = [...messages, { role: "user", content: stopPrompt }];
+		const exit = reason === "steering" ? "no_summary" : reason;
 		try {
-			const response = await completeWithRetry(false, spec.maxIterations);
+			// Don't keep a waiting user behind the sub-agent's slow retry schedule.
+			const response =
+				reason === "steering"
+					? await complete(false)
+					: await completeWithRetry(false, spec.maxIterations);
 			const content = response.choices[0]?.message?.content ?? "";
+			if (content && reason === "steering") {
+				return exitWith({ resultText: `[Partial findings]\n${content}`, partial: true }, exit);
+			}
 			return exitWith(content ? { resultText: content } : { error: failureText }, exit);
 		} catch (err) {
 			logger.warn({ err: String(err) }, `[${spec.label}] forced summary call failed`);
@@ -582,6 +593,26 @@ async function runLoop(
 					toRunCall({ tool: call.name, args: call.arguments, status, error })
 			)
 		);
+
+		if (
+			ctx.hasQueuedInput &&
+			iteration + 1 < spec.maxIterations &&
+			totalTokens < contextMaxAt &&
+			!ctx.abortSignal?.aborted
+		) {
+			const pending = await ctx.hasQueuedInput().catch((err) => {
+				logger.warn({ err: String(err) }, "[research] could not check for queued input");
+				return false;
+			});
+			if (pending && !ctx.abortSignal?.aborted) {
+				emitProgress(iteration + 1, "User message waiting — summarizing findings");
+				return forcedSummary(
+					"Stop here and summarize your findings so far, citing sources and noting what is unfinished.",
+					"Research stopped for a user message without a summary.",
+					"steering"
+				);
+			}
+		}
 
 		if (sawRepetition && !repetitionNudged) {
 			repetitionNudged = true;

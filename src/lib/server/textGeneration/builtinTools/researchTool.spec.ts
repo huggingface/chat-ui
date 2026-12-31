@@ -160,6 +160,62 @@ describe("the nested loop", () => {
 		expect(toolMessage.content.length).toBe(4800 + 3200 + "\n...(truncated)...\n".length);
 	});
 
+	it("finishes the whole round before summarizing for a queued message and allows a retry", async () => {
+		const tool = boundTool();
+		const hasQueuedInput = vi.fn(async () => true);
+		createCompletion
+			.mockResolvedValueOnce(
+				respond({
+					toolCalls: [
+						{ id: "t1", name: "hf_fs", arguments: '{"q":"a"}' },
+						{ id: "t2", name: "hf_fs", arguments: '{"q":"b"}' },
+					],
+				})
+			)
+			.mockResolvedValueOnce(respond({ content: "two sources" }))
+			.mockResolvedValueOnce(respond({ content: "done" }));
+
+		const outcome = await tool.execute({ task: "t" }, { ...ctx, hasQueuedInput });
+
+		expect(hasQueuedInput).toHaveBeenCalledTimes(1);
+		expect(hfFsExecute.mock.invocationCallOrder[1]).toBeLessThan(
+			hasQueuedInput.mock.invocationCallOrder[0]
+		);
+		expect(createCompletion.mock.calls[1][0].tools).toBeUndefined();
+		expect(requestMessages(1).filter((m) => m.role === "tool")).toHaveLength(2);
+		expect(outcome).toMatchObject({ resultText: "[Partial findings]\ntwo sources" });
+		expect(await tool.execute({ task: "t" }, ctx)).toEqual({ resultText: "done" });
+	});
+
+	it("continues normally on a failed queue check or an empty queue", async () => {
+		const hasQueuedInput = vi.fn(async () => false).mockRejectedValueOnce(new Error("offline"));
+		createCompletion
+			.mockResolvedValueOnce(respond({ toolCalls: [{ id: "t1", name: "hf_fs", arguments: "{}" }] }))
+			.mockResolvedValueOnce(respond({ toolCalls: [{ id: "t2", name: "hf_fs", arguments: "{}" }] }))
+			.mockResolvedValueOnce(respond({ content: "done" }));
+
+		const outcome = await boundTool().execute({ task: "t" }, { ...ctx, hasQueuedInput });
+
+		expect(hasQueuedInput).toHaveBeenCalledTimes(2);
+		expect(createCompletion.mock.calls[1][0].tools).toBeDefined();
+		expect(createCompletion.mock.calls[2][0].tools).toBeDefined();
+		expect(outcome).toEqual({ resultText: "done" });
+	});
+
+	it("returns to the parent without backing off if the partial summary is throttled", async () => {
+		createCompletion
+			.mockResolvedValueOnce(respond({ toolCalls: [{ id: "t1", name: "hf_fs", arguments: "{}" }] }))
+			.mockRejectedValueOnce(Object.assign(new Error("rate limited"), { status: 429 }));
+
+		const outcome = await boundTool().execute(
+			{ task: "t" },
+			{ ...ctx, hasQueuedInput: async () => true }
+		);
+
+		expect(outcome).toEqual({ error: "Research stopped for a user message without a summary." });
+		expect(createCompletion).toHaveBeenCalledTimes(2);
+	});
+
 	it("leaves the virtual file tools out even when the turn has them", async () => {
 		createCompletion.mockResolvedValueOnce(respond({ content: "done" }));
 		const fileTool = (name: string): BuiltinTool => ({

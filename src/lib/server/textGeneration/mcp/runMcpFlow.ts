@@ -90,6 +90,7 @@ import { PARENT_READER } from "$lib/types/MlSource";
 import { mlJobLabelsEnabled, mlServiceEventsEnabled } from "$lib/server/mlRegistry/enabled";
 import { markHarnessEventDelivered, pendingHarnessEvent } from "$lib/server/mlRegistry/midTurn";
 import { takeQueuedInputs } from "$lib/server/queuedInputs/deliver";
+import { hasQueuedInputs } from "$lib/server/queuedInputs/store";
 import {
 	buildSessionStateBlock,
 	markSessionStateRead,
@@ -106,6 +107,7 @@ import {
 	getEnabledBuiltinTools,
 	isNestedAgentTool,
 	PLAN_TOOL_NAME,
+	RESEARCH_TOOL_NAME,
 	shouldSkipMcpFlow,
 } from "../builtinTools";
 import {
@@ -1265,8 +1267,18 @@ export async function* runMcpFlow({
 						: {}),
 				};
 
+				// Only a lone research call can hand control straight back to this turn.
+				// The parent still owns delivery after the tool result is recorded.
+				const canYield =
+					mlAssistant &&
+					!conv.headless &&
+					messageId &&
+					loop + 1 < maxToolRounds &&
+					calls.length === 1 &&
+					calls[0].name === RESEARCH_TOOL_NAME;
 				const exec = executeToolCalls({
 					calls,
+					...(canYield ? { hasQueuedInput: () => hasQueuedInputs(conv._id) } : {}),
 					mapping,
 					servers,
 					parseArgs,

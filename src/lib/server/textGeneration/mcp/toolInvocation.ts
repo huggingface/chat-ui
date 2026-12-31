@@ -130,6 +130,7 @@ export interface ExecuteToolCallsParams {
 	attribution?: { messageId?: string; generationId?: string; agent?: string; agentRunId?: string };
 	/** Locally-executed tools, dispatched before the MCP mapping lookup. */
 	builtinTools?: BuiltinTool[];
+	hasQueuedInput?: () => Promise<boolean>;
 	/** Policy gate consulted around every MCP dispatch (not builtins) — see toolGuard.ts. */
 	guard?: ToolCallGuard;
 	/** Identity these calls introduce themselves to the server with. */
@@ -195,6 +196,7 @@ export async function* executeToolCalls({
 	owner,
 	attribution,
 	builtinTools,
+	hasQueuedInput,
 	guard,
 	clientKind,
 }: ExecuteToolCallsParams): AsyncGenerator<ToolExecutionEvent, void, undefined> {
@@ -428,6 +430,7 @@ export async function* executeToolCalls({
 			try {
 				const outcome = await builtin.execute(argsObj, {
 					uuid: p.uuid,
+					...(hasQueuedInput ? { hasQueuedInput } : {}),
 					toolCallId: p.call.id,
 					conversationId: elicitation?.conversationId,
 					userId: owner?.userId,

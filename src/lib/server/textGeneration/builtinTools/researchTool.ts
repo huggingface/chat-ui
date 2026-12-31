@@ -5,6 +5,7 @@ import {
 	runNestedAgent,
 	type NestedAgentBuiltinTool,
 	type NestedAgentDeps,
+	type NestedAgentResult,
 	type NestedCompletionBase,
 } from "./nestedAgent";
 import {
@@ -14,7 +15,7 @@ import {
 	RESEARCH_ITERATION_LIMIT_PROMPT,
 	RESEARCH_REPETITION_PROMPT,
 } from "./researchPrompt";
-import type { BuiltinTool, BuiltinToolContext, BuiltinToolResult } from "./types";
+import type { BuiltinTool, BuiltinToolContext } from "./types";
 
 /**
  * The research sub-agent, ported from ml-intern's research_tool.py: a complete
@@ -140,12 +141,12 @@ export function createResearchTool(): ResearchBuiltinTool {
 			const key = repeatKey(args);
 			if (key === undefined) return runResearch(args, ctx, deps);
 			if (ranThisRun.has(key)) return { error: RESEARCH_REPEAT_REFUSAL };
-			// released on failure, the rate limit error tells the model to retry the same task
+			// Failures and partial findings both leave the task available for a retry.
 			ranThisRun.add(key);
 			let summarized = false;
 			try {
 				const outcome = await runResearch(args, ctx, deps);
-				summarized = "resultText" in outcome;
+				summarized = "resultText" in outcome && !outcome.partial;
 				return outcome;
 			} finally {
 				if (!summarized) ranThisRun.delete(key);
@@ -165,7 +166,7 @@ async function runResearch(
 	args: Record<string, unknown>,
 	ctx: BuiltinToolContext,
 	deps: ResearchRuntimeDeps | undefined
-): Promise<BuiltinToolResult> {
+): Promise<NestedAgentResult> {
 	const task = typeof args.task === "string" ? args.task.trim() : "";
 	const context = typeof args.context === "string" ? args.context.trim() : "";
 	if (!task) return { error: "No research task provided." };
