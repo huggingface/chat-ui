@@ -148,6 +148,7 @@ const listSchema = z
 					})
 					.passthrough()
 					.optional(),
+				supported_parameters: z.array(z.string()).nullish().catch(undefined),
 			})
 		),
 	})
@@ -298,8 +299,11 @@ const buildModels = async (): Promise<ProcessedModel[]> => {
 			const supportsImageInput =
 				inputModalities.includes("image") || inputModalities.includes("vision");
 
-			// If any provider supports tools, consider the model as supporting tools
-			const supportsTools = Boolean((m.providers ?? []).some((p) => p?.supports_tools === true));
+			// If any provider supports tools, consider the model as supporting tools.
+			// OpenRouter-style catalogs list "tools" in the model's supported_parameters instead.
+			const supportsTools =
+				(m.providers ?? []).some((p) => p?.supports_tools === true) ||
+				(m.supported_parameters ?? []).includes("tools");
 			// Smallest window any provider offers, not the largest: with
 			// `provider: "auto"` the router picks, so a request sized for the
 			// roomiest provider would overflow whichever one actually serves it.

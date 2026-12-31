@@ -38,6 +38,7 @@ OPENAI_API_KEY=hf_************************
 | Ollama (with OpenAI-compatible bridge)        | `http://127.0.0.1:11434/v1`        | `OPENAI_API_KEY=ollama`                                                 |
 | OpenRouter                                    | `https://openrouter.ai/api/v1`     | `OPENAI_API_KEY=sk-or-v1-...`                                           |
 | Poe                                           | `https://api.poe.com/v1`           | `OPENAI_API_KEY=pk_...`                                                 |
+| EUrouter                                      | `https://api.eurouter.ai/v1`       | `OPENAI_API_KEY=eur_...`                                                |
 
 Check the root [`.env` template](./.env) for the full list of optional variables you can override.
 

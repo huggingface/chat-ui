@@ -35,6 +35,7 @@ You can use any OpenAI-compatible endpoint:
 | Ollama       | `http://127.0.0.1:11434/v1`        | `ollama`         |
 | llama.cpp    | `http://127.0.0.1:8080/v1`         | `sk-local`       |
 | OpenRouter   | `https://openrouter.ai/api/v1`     | `sk-or-v1-xxx`   |
+| EUrouter     | `https://api.eurouter.ai/v1`       | `eur_xxx`        |
 
 **Step 2 - Install and run:**
 
